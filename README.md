@@ -4,8 +4,9 @@
 
 **一个零依赖油猴脚本，搞定电脑端 Bilibili 无感多账号秒切 · 16x 自由倍速 · 音视频免 FFmpeg 本地合并下载 · 全站圆角毛玻璃美化**
 
-[![Install](https://img.shields.io/badge/🚀_一键安装-Tampermonkey_%2F_ScriptCat-fb7299?style=for-the-badge)](https://raw.githubusercontent.com/Daynight2U/bilipulse-userscript/main/bilipulse.user.js)
-[![GitHub Stars](https://img.shields.io/github/stars/Daynight2U/bilipulse-userscript?style=for-the-badge&color=00aeec)](https://github.com/Daynight2U/bilipulse-userscript/stargazers)
+[![Install](https://img.shields.io/badge/🚀_GitHub_一键安装-Tampermonkey-fb7299?style=for-the-badge)](https://raw.githubusercontent.com/Daynight2U/bilipulse-userscript/main/bilipulse.user.js)
+[![ScriptCat](https://img.shields.io/badge/🐱_ScriptCat_脚本站-国内高速安装-00aeec?style=for-the-badge)](https://scriptcat.org/zh-CN/script-show-page/9807)
+[![GitHub Stars](https://img.shields.io/github/stars/Daynight2U/bilipulse-userscript?style=for-the-badge&color=f59e0b)](https://github.com/Daynight2U/bilipulse-userscript/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Daynight2U/bilipulse-userscript/ci.yml?style=for-the-badge&label=CI%20Verify)](https://github.com/Daynight2U/bilipulse-userscript/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
 
@@ -76,10 +77,11 @@
 
 > **推荐环境**：多账号无感切换需要通过 `GM_cookie` 读写 B 站 `HttpOnly` 的 `SESSDATA`，请使用 **Tampermonkey（篡改猴）5.0+** 或 **ScriptCat（脚本猫）**。
 
-### 方式一：一键在线安装（推荐）
-已安装油猴扩展的浏览器直接点击下方链接，在弹出的安装页点击「安装」即可（后续自动支持检测更新）：
+### 方式一：脚本站 / 一键在线安装（推荐，自动同步更新）
+已安装油猴扩展的浏览器，直接任选下方入口点击「安装」即可：
 
-👉 **[点击一键安装 BiliPulse (`bilipulse.user.js`)](https://raw.githubusercontent.com/Daynight2U/bilipulse-userscript/main/bilipulse.user.js)**
+- 🐱 **ScriptCat 脚本站（国内访问流畅，已自动同步 GitHub）**：👉 **[前往 ScriptCat 安装 BiliPulse](https://scriptcat.org/zh-CN/script-show-page/9807)**
+- 🚀 **GitHub Raw 直链安装**：👉 **[一键安装 `bilipulse.user.js`](https://raw.githubusercontent.com/Daynight2U/bilipulse-userscript/main/bilipulse.user.js)**
 
 ### 方式二：手动复制安装
 1. 点击浏览器工具栏的 **Tampermonkey** 图标 → **「添加新脚本」**。
