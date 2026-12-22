@@ -1,12 +1,35 @@
 {
   "name": "bilipulse-userscript",
   "version": "1.1.0",
-  "description": "BiliPulse · 电脑端哔哩哔哩全能油猴脚本（无感多账号秒切 + 自定义倍速 + 音视频无损下载 + 圆角毛玻璃美化包）",
+  "description": "BiliPulse · 电脑端 Bilibili(B站) 零依赖全能油猴脚本：无感多账号同时在线秒切（永不互踢）+ 0.1x~16x自定义倍速 + 高清音视频本地无损合并下载（免FFmpeg）+ 圆角毛玻璃全站美化包",
+  "keywords": [
+    "bilibili",
+    "bilibili-userscript",
+    "tampermonkey",
+    "scriptcat",
+    "userscript",
+    "multi-account",
+    "playback-speed",
+    "bilibili-downloader",
+    "fmp4-muxer",
+    "glassmorphism",
+    "b站油猴脚本",
+    "b站多账号切换",
+    "b站自定义倍速",
+    "b站视频下载",
+    "b站毛玻璃美化"
+  ],
+  "homepage": "https://github.com/Daynight2U/bilipulse-userscript",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Daynight2U/bilipulse-userscript.git"
+  },
   "type": "module",
   "private": true,
   "scripts": {
     "check": "node --check bilipulse.user.js",
     "test": "node --check bilipulse.user.js && node tests/verify.mjs"
   },
+  "author": "Daynight2U",
   "license": "MIT"
 }

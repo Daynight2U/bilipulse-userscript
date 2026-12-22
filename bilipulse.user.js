@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         BiliPulse · B站全能助手 (无感多账号 + 自定义倍速 + 音视频下载 + 圆角毛玻璃美化)
+// @name         BiliPulse · B站全能增强助手（无感多账号秒切 / 自定义倍速 / 音视频无损下载 / 圆角毛玻璃美化）
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
 // @version      1.1.0
-// @description  电脑端哔哩哔哩全能增强：多账号同时在线无感秒切（内置扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速与原生菜单融合、视频与纯音频下载（内置WBI签名与纯JS本地无损MP4音画合并）、圆角毛玻璃全站美化包（5套主题+自定义壁纸）、高清截图、A-B复读、300%音量增强与页面净化。
+// @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @author       Daynight2U
 // @homepageURL  https://github.com/Daynight2U/bilipulse-userscript
 // @supportURL   https://github.com/Daynight2U/bilipulse-userscript/issues
