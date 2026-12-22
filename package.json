@@ -1,0 +1,12 @@
+{
+  "name": "bilipulse-userscript",
+  "version": "1.1.0",
+  "description": "BiliPulse · 电脑端哔哩哔哩全能油猴脚本（无感多账号秒切 + 自定义倍速 + 音视频无损下载 + 圆角毛玻璃美化包）",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "check": "node --check bilipulse.user.js",
+    "test": "node --check bilipulse.user.js && node tests/verify.mjs"
+  },
+  "license": "MIT"
+}
