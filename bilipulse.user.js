@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.1.1
+// @version      1.2.0
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
 // @author       Daynight2U
@@ -115,11 +115,11 @@
     glassEnabled: true,
     glassPreset: 'sakura', // 'sakura' | 'midnight' | 'glacier' | 'sunset' | 'custom'
     glassDarkTone: false, // 自定义壁纸模式下选用深色或亮色毛玻璃卡片
-    glassRadius: 16, // 全局圆角 (8 ~ 28 px)
-    glassBlur: 18, // 毛玻璃模糊度 (4 ~ 32 px)
-    glassOpacity: 72, // 玻璃背景不透明度 (35 ~ 92 %)
+    glassRadius: 14, // 全局圆角 (8 ~ 24 px)
+    glassBlur: 20, // 毛玻璃模糊度 (4 ~ 32 px)
+    glassOpacity: 76, // 玻璃背景不透明度 (35 ~ 92 %)
     glassHoverLift: true, // 视频卡片悬停微浮高光动效
-    glassPlayerGlow: true, // 播放器柔和玻璃光晕
+    glassPlayerGlow: false, // 播放器柔光微韵边框（默认关闭，采用干净影院阴影）
     glassWallpaperUrl: '', // 自定义背景图 URL 或上传 DataURL
     glassWallpaperDim: 22, // 壁纸暗度遮罩 (0 ~ 75 %)
   };
@@ -1278,71 +1278,71 @@
   const GLASS_PRESETS = {
     sakura: {
       id: 'sakura',
-      name: '🌸 樱雪晴空',
-      desc: '梦幻樱粉天青柔光 · 通透亮白毛玻璃',
+      name: '☁️ 晴空微樱',
+      desc: '克制柔雾珠光 · 通透苹果白磨砂玻璃',
       dark: false,
-      swatch: 'linear-gradient(135deg, #ffd6e7 0%, #e0f2fe 55%, #ede9fe 100%)',
+      swatch: 'linear-gradient(135deg, #f8eef4 0%, #eef4fc 55%, #f3f1fb 100%)',
       bgCss: `
-        background-color: #f6f4fa;
+        background-color: #f4f6fa;
         background-image:
-          radial-gradient(circle at 12% 14%, rgba(251, 114, 153, 0.24) 0%, transparent 44%),
-          radial-gradient(circle at 86% 18%, rgba(0, 174, 236, 0.22) 0%, transparent 46%),
-          radial-gradient(circle at 52% 88%, rgba(167, 139, 250, 0.20) 0%, transparent 50%),
-          linear-gradient(160deg, #fff5f8 0%, #f3f7ff 52%, #f6f3ff 100%);
+          radial-gradient(ellipse 68% 55% at 10% 8%, rgba(251, 114, 153, 0.09) 0%, transparent 62%),
+          radial-gradient(ellipse 65% 55% at 90% 10%, rgba(56, 189, 248, 0.09) 0%, transparent 62%),
+          radial-gradient(ellipse 60% 50% at 50% 92%, rgba(167, 139, 250, 0.07) 0%, transparent 60%),
+          linear-gradient(180deg, #f8f9fc 0%, #f1f4f9 100%);
       `,
       accent: '#fb7299',
-      accentSoft: 'rgba(251, 114, 153, 0.32)',
+      accentSoft: 'rgba(251, 114, 153, 0.16)',
     },
     midnight: {
       id: 'midnight',
-      name: '🌌 极夜星云',
-      desc: '深邃护眼极夜 · 粉蓝微光液态暗玻璃',
+      name: '🌌 极夜液态',
+      desc: '深邃 macOS 曜石暗玻璃 · 夜间护眼',
       dark: true,
-      swatch: 'linear-gradient(135deg, #131829 0%, #2a183b 55%, #0e2a42 100%)',
+      swatch: 'linear-gradient(135deg, #0f1320 0%, #1d1b33 55%, #0f1f30 100%)',
       bgCss: `
-        background-color: #0b0f1a;
+        background-color: #0b0e17;
         background-image:
-          radial-gradient(circle at 16% 18%, rgba(251, 114, 153, 0.22) 0%, transparent 42%),
-          radial-gradient(circle at 84% 20%, rgba(0, 174, 236, 0.20) 0%, transparent 44%),
-          radial-gradient(circle at 50% 88%, rgba(124, 58, 237, 0.22) 0%, transparent 48%),
-          linear-gradient(165deg, #0b0f19 0%, #101626 52%, #0c1220 100%);
+          radial-gradient(ellipse 62% 50% at 14% 12%, rgba(251, 114, 153, 0.12) 0%, transparent 60%),
+          radial-gradient(ellipse 62% 50% at 86% 14%, rgba(0, 174, 236, 0.11) 0%, transparent 60%),
+          radial-gradient(ellipse 58% 48% at 50% 92%, rgba(99, 102, 241, 0.12) 0%, transparent 60%),
+          linear-gradient(180deg, #0b0e17 0%, #0f1422 100%);
       `,
       accent: '#fb7299',
-      accentSoft: 'rgba(251, 114, 153, 0.38)',
+      accentSoft: 'rgba(251, 114, 153, 0.22)',
     },
     glacier: {
       id: 'glacier',
-      name: '🧊 冰川液态',
-      desc: '清冽苹果液态玻璃 · 极简冰蓝质感',
+      name: '🧊 冰川银雾',
+      desc: '极简冷调银灰冰透 · VisionOS 质感',
       dark: false,
-      swatch: 'linear-gradient(135deg, #dbeafe 0%, #cffafe 55%, #f1f5f9 100%)',
+      swatch: 'linear-gradient(135deg, #eef4fb 0%, #e6f4f8 55%, #f4f6f9 100%)',
       bgCss: `
-        background-color: #eef5fb;
+        background-color: #f1f5f9;
         background-image:
-          radial-gradient(circle at 14% 20%, rgba(56, 189, 248, 0.26) 0%, transparent 45%),
-          radial-gradient(circle at 86% 16%, rgba(129, 140, 248, 0.18) 0%, transparent 44%),
-          radial-gradient(circle at 48% 86%, rgba(45, 212, 191, 0.18) 0%, transparent 48%),
-          linear-gradient(155deg, #f0f9ff 0%, #eef2ff 55%, #f8fafc 100%);
+          radial-gradient(ellipse 66% 52% at 12% 10%, rgba(56, 189, 248, 0.10) 0%, transparent 62%),
+          radial-gradient(ellipse 64% 52% at 88% 12%, rgba(148, 163, 184, 0.11) 0%, transparent 62%),
+          radial-gradient(ellipse 58% 48% at 50% 90%, rgba(99, 102, 241, 0.06) 0%, transparent 60%),
+          linear-gradient(180deg, #f6f9fc 0%, #edf2f7 100%);
       `,
       accent: '#00aeec',
-      accentSoft: 'rgba(0, 174, 236, 0.32)',
+      accentSoft: 'rgba(0, 174, 236, 0.16)',
     },
     sunset: {
       id: 'sunset',
-      name: '🍑 落日蜜桃',
-      desc: '暖调奶油柔光 · 久看不刺眼',
+      name: '🍑 奶油暖光',
+      desc: '柔和米白暖光磨砂 · 久看不刺眼',
       dark: false,
-      swatch: 'linear-gradient(135deg, #ffedd5 0%, #fce7f3 55%, #fef3c7 100%)',
+      swatch: 'linear-gradient(135deg, #faf3eb 0%, #f9eff2 55%, #f8f5ec 100%)',
       bgCss: `
-        background-color: #fdf6f0;
+        background-color: #f8f5f0;
         background-image:
-          radial-gradient(circle at 18% 16%, rgba(251, 146, 60, 0.22) 0%, transparent 45%),
-          radial-gradient(circle at 82% 22%, rgba(244, 114, 182, 0.22) 0%, transparent 46%),
-          radial-gradient(circle at 50% 88%, rgba(250, 204, 21, 0.18) 0%, transparent 50%),
-          linear-gradient(160deg, #fff7ed 0%, #fdf2f8 55%, #fefce8 100%);
+          radial-gradient(ellipse 66% 52% at 14% 10%, rgba(251, 146, 60, 0.09) 0%, transparent 62%),
+          radial-gradient(ellipse 64% 52% at 86% 14%, rgba(244, 114, 182, 0.08) 0%, transparent 62%),
+          radial-gradient(ellipse 58% 48% at 50% 90%, rgba(250, 204, 21, 0.07) 0%, transparent 60%),
+          linear-gradient(180deg, #fbf9f5 0%, #f4efe8 100%);
       `,
       accent: '#f97316',
-      accentSoft: 'rgba(249, 115, 22, 0.30)',
+      accentSoft: 'rgba(249, 115, 22, 0.16)',
     },
     custom: {
       id: 'custom',
@@ -1352,7 +1352,7 @@
       swatch: 'linear-gradient(135deg, #334155 0%, #fb7299 50%, #00aeec 100%)',
       bgCss: '',
       accent: '#fb7299',
-      accentSoft: 'rgba(251, 114, 153, 0.35)',
+      accentSoft: 'rgba(251, 114, 153, 0.20)',
     },
   };
 
@@ -1376,38 +1376,46 @@
       if (!s || !s.glassEnabled) return '';
       const preset = GLASS_PRESETS[s.glassPreset] || GLASS_PRESETS.sakura;
       const isDark = this.isDarkActive(s);
-      const radius = Math.max(8, Math.min(28, Number(s.glassRadius) || 16));
-      const smRadius = Math.max(6, Math.round(radius * 0.7));
-      const blur = Math.max(4, Math.min(32, Number(s.glassBlur) || 18));
-      const op = Math.max(35, Math.min(92, Number(s.glassOpacity) || 72)) / 100;
-      const opStrong = Math.min(0.95, op + 0.14);
-      const opSoft = Math.max(0.24, op - 0.14);
+      const radius = Math.max(8, Math.min(24, Number(s.glassRadius) || 14));
+      const smRadius = Math.max(6, Math.round(radius * 0.72));
+      const blur = Math.max(4, Math.min(32, Number(s.glassBlur) || 20));
+      const op = Math.max(35, Math.min(92, Number(s.glassOpacity) || 76)) / 100;
+      const opNav = Math.min(0.86, Math.max(0.62, op - 0.04));
+      const opStrong = Math.min(0.92, op + 0.10);
+      const opPopup = Math.min(0.96, Math.max(0.88, op + 0.16));
+      const opSoft = Math.max(0.28, op - 0.16);
       const wallUrl = sanitizeCssUrl(s.glassWallpaperUrl);
       const wallDim = Math.max(0, Math.min(75, Number(s.glassWallpaperDim) || 22)) / 100;
 
       const glassBg = isDark
-        ? `rgba(19, 23, 35, ${op.toFixed(2)})`
+        ? `rgba(18, 22, 34, ${op.toFixed(2)})`
         : `rgba(255, 255, 255, ${op.toFixed(2)})`;
+      const glassBgNav = isDark
+        ? `rgba(16, 20, 31, ${opNav.toFixed(2)})`
+        : `rgba(255, 255, 255, ${opNav.toFixed(2)})`;
       const glassBgStrong = isDark
-        ? `rgba(22, 26, 40, ${opStrong.toFixed(2)})`
+        ? `rgba(22, 27, 41, ${opStrong.toFixed(2)})`
         : `rgba(255, 255, 255, ${opStrong.toFixed(2)})`;
+      const glassBgPopup = isDark
+        ? `rgba(20, 25, 38, ${opPopup.toFixed(2)})`
+        : `rgba(255, 255, 255, ${opPopup.toFixed(2)})`;
       const glassBgSoft = isDark
-        ? `rgba(255, 255, 255, ${(0.06 + opSoft * 0.08).toFixed(2)})`
+        ? `rgba(255, 255, 255, ${(0.06 + opSoft * 0.06).toFixed(2)})`
         : `rgba(255, 255, 255, ${opSoft.toFixed(2)})`;
       const glassBorder = isDark
-        ? 'rgba(255, 255, 255, 0.13)'
-        : 'rgba(255, 255, 255, 0.78)';
+        ? 'rgba(255, 255, 255, 0.10)'
+        : 'rgba(15, 23, 42, 0.07)';
       const glassInnerHighlight = isDark
-        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.09)'
-        : 'inset 0 1px 0 rgba(255, 255, 255, 0.92)';
+        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.07)'
+        : 'inset 0 1px 0 rgba(255, 255, 255, 0.90)';
       const glassShadow = isDark
-        ? '0 10px 30px rgba(0, 0, 0, 0.36)'
-        : '0 8px 26px rgba(31, 41, 55, 0.08)';
+        ? '0 8px 24px -4px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.24)'
+        : '0 4px 18px -2px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03)';
 
       const bgLayerRule =
         s.glassPreset === 'custom' && wallUrl
           ? `
-            background-color: ${isDark ? '#0b0f1a' : '#f4f6fb'};
+            background-color: ${isDark ? '#0b0e17' : '#f4f6fa'};
             background-image:
               linear-gradient(rgba(0, 0, 0, ${wallDim.toFixed(2)}), rgba(0, 0, 0, ${wallDim.toFixed(2)})),
               url("${wallUrl}");
@@ -1421,27 +1429,27 @@
         ? `
           :root, html, body {
             color-scheme: dark;
-            --bg1: rgba(19, 23, 35, ${op.toFixed(2)}) !important;
-            --bg2: rgba(25, 30, 45, ${opStrong.toFixed(2)}) !important;
-            --bg3: rgba(34, 41, 60, ${opStrong.toFixed(2)}) !important;
-            --bg1_float: rgba(22, 26, 40, ${opStrong.toFixed(2)}) !important;
-            --bg2_float: rgba(30, 36, 54, ${opStrong.toFixed(2)}) !important;
-            --Wh0: rgba(20, 24, 38, ${op.toFixed(2)}) !important;
+            --bg1: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
+            --bg2: rgba(24, 29, 44, ${opStrong.toFixed(2)}) !important;
+            --bg3: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
+            --bg1_float: rgba(20, 25, 38, ${opPopup.toFixed(2)}) !important;
+            --bg2_float: rgba(28, 34, 52, ${opPopup.toFixed(2)}) !important;
+            --Wh0: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
             --Wh0_u: #f3f4f6 !important;
-            --Ga0: rgba(16, 20, 32, ${op.toFixed(2)}) !important;
-            --Ga1: rgba(255, 255, 255, 0.08) !important;
-            --Ga2: rgba(255, 255, 255, 0.13) !important;
-            --graph_bg_thin: rgba(255, 255, 255, 0.07) !important;
-            --graph_bg_regular: rgba(255, 255, 255, 0.11) !important;
-            --graph_bg_thick: rgba(255, 255, 255, 0.16) !important;
-            --graph_bg_bright: rgba(255, 255, 255, 0.12) !important;
+            --Ga0: rgba(15, 19, 30, ${op.toFixed(2)}) !important;
+            --Ga1: rgba(255, 255, 255, 0.07) !important;
+            --Ga2: rgba(255, 255, 255, 0.12) !important;
+            --graph_bg_thin: rgba(255, 255, 255, 0.06) !important;
+            --graph_bg_regular: rgba(255, 255, 255, 0.10) !important;
+            --graph_bg_thick: rgba(255, 255, 255, 0.15) !important;
+            --graph_bg_bright: rgba(255, 255, 255, 0.11) !important;
             --text1: #f3f4f6 !important;
             --text2: #cbd5e1 !important;
             --text3: #94a3b8 !important;
             --text4: #64748b !important;
-            --line_light: rgba(255, 255, 255, 0.09) !important;
-            --line_regular: rgba(255, 255, 255, 0.14) !important;
-            --line_bold: rgba(255, 255, 255, 0.22) !important;
+            --line_light: rgba(255, 255, 255, 0.08) !important;
+            --line_regular: rgba(255, 255, 255, 0.13) !important;
+            --line_bold: rgba(255, 255, 255, 0.20) !important;
             color: #f3f4f6;
           }
           .bili-video-card__info--tit,
@@ -1451,12 +1459,9 @@
           .up-name,
           .video-page-card-small .title,
           .bili-header__channel .channel-link,
-          .bili-header__bar.slide-down .entry-title,
-          .bili-header__bar.fixed-header .entry-title,
-          .bili-header__bar.slide-down .right-entry-text,
-          .bili-header__bar.fixed-header .right-entry-text,
-          .bili-header__bar.slide-down .left-entry__title,
-          .bili-header__bar.fixed-header .left-entry__title,
+          .bili-header__bar .entry-title,
+          .bili-header__bar .right-entry-text,
+          .bili-header__bar .left-entry__title,
           .bili-dyn-title__text,
           .bili-rich-text__content {
             color: #f3f4f6 !important;
@@ -1465,15 +1470,16 @@
           .search-input-el {
             color: #f8fafc !important;
           }
-          .nav-search-input::placeholder {
+          .nav-search-input::placeholder,
+          .search-input-el::placeholder {
             color: #94a3b8 !important;
           }
         `
         : `
           :root {
             --bg1: rgba(255, 255, 255, ${op.toFixed(2)}) !important;
-            --bg1_float: rgba(255, 255, 255, ${opStrong.toFixed(2)}) !important;
-            --line_light: rgba(255, 255, 255, 0.65) !important;
+            --bg1_float: rgba(255, 255, 255, ${opPopup.toFixed(2)}) !important;
+            --line_light: rgba(15, 23, 42, 0.07) !important;
           }
         `;
 
@@ -1486,33 +1492,35 @@
           }
           .bili-video-card:hover,
           .video-page-card-small:hover {
-            transform: translateY(-3px) !important;
-            border-color: ${preset.accentSoft} !important;
-            box-shadow: 0 14px 32px ${preset.accentSoft}, ${glassInnerHighlight} !important;
+            transform: translateY(-2px) !important;
+            border-color: ${isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.13)'} !important;
+            box-shadow: 0 12px 28px -6px rgba(15, 23, 42, ${isDark ? '0.50' : '0.12'}), ${glassInnerHighlight} !important;
           }
         `
         : '';
 
-      const playerGlowCss = s.glassPlayerGlow
+      const playerShadowCss = s.glassPlayerGlow
         ? `
           .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) {
-            box-shadow: 0 18px 46px rgba(0, 0, 0, ${isDark ? '0.52' : '0.16'}), 0 0 0 1px ${preset.accentSoft}, 0 0 32px ${preset.accentSoft} !important;
+            box-shadow: 0 20px 50px -12px rgba(15, 23, 42, ${isDark ? '0.62' : '0.22'}), 0 0 0 1px ${preset.accentSoft}, 0 0 24px ${preset.accentSoft} !important;
           }
         `
         : `
           .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) {
-            box-shadow: ${glassShadow} !important;
+            box-shadow: 0 18px 46px -12px rgba(15, 23, 42, ${isDark ? '0.60' : '0.20'}), 0 0 0 1px ${isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)'} !important;
           }
         `;
 
       return `
-        /* === BiliPulse 圆角毛玻璃美化包 (${preset.id}) === */
+        /* === BiliPulse 圆角毛玻璃美化包 v1.2 (${preset.id}) === */
         :root {
           --bp-glass-r: ${radius}px;
           --bp-glass-r-sm: ${smRadius}px;
           --bp-glass-blur: ${blur}px;
           --bp-glass-bg: ${glassBg};
+          --bp-glass-bg-nav: ${glassBgNav};
           --bp-glass-bg-strong: ${glassBgStrong};
+          --bp-glass-bg-popup: ${glassBgPopup};
           --bp-glass-bg-soft: ${glassBgSoft};
           --bp-glass-border: ${glassBorder};
           --bp-glass-shadow: ${glassShadow};
@@ -1529,7 +1537,7 @@
           ${bgLayerRule}
         }
 
-        /* 外层容器透明化，让底层氛围渐变/自定义壁纸自然透出 */
+        /* 外层容器透明化，让底层克制柔雾/自定义壁纸自然透出 */
         html,
         body,
         #app,
@@ -1538,6 +1546,7 @@
         .video-container-v1,
         .bili-dyn-home--member,
         .search-layout,
+        .search-header,
         .bili-layout,
         .large-header,
         .bili-header,
@@ -1546,24 +1555,68 @@
           background-image: none !important;
         }
 
-        /* 顶栏毛玻璃 */
+        /* ==============================================================
+           层叠上下文保护：彻底杜绝搜索联想/顶栏弹窗被下方卡片和标签遮挡
+           ============================================================== */
+        .bili-header,
+        .bili-header__bar {
+          z-index: 2000 !important;
+        }
+        .search-header,
+        .search-input-container,
+        .search-input-wrap,
+        .center-search-container,
+        .center-search__bar {
+          position: relative;
+          z-index: 1600 !important;
+          overflow: visible !important;
+        }
+        .search-fixed-header {
+          position: fixed !important;
+          z-index: 1900 !important;
+          overflow: visible !important;
+        }
+        .search-panel,
+        .trending-panel,
+        .search-input-wrap .search-panel,
+        .v-popover,
+        .v-popover-content {
+          z-index: 2600 !important;
+        }
+        .search-tabs,
+        .vui_tabs,
+        .search-conditions,
+        .search-page-wrapper,
+        .search-all-list,
+        .video-list,
+        .feed-card,
+        .bili-video-card {
+          position: relative;
+          z-index: 1;
+        }
+        .bili-video-card:hover {
+          z-index: 3;
+        }
+
+        /* 顶栏通透磨砂玻璃（覆盖首页滚落顶栏、视频页/搜索页 mini-header） */
         .bili-header .bili-header__bar.slide-down,
         .bili-header .bili-header__bar.fixed-header,
         .fixed-header .bili-header__bar,
         .mini-header,
         .bili-header__bar.mini-header,
-        .header-channel-fixed {
-          background: var(--bp-glass-bg-strong) !important;
-          backdrop-filter: blur(var(--bp-glass-blur)) saturate(175%) !important;
-          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(175%) !important;
+        .bili-header .bili-header__bar:not(.bili-header__bar--transparent),
+        .header-channel-fixed,
+        .search-fixed-header {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
           border-bottom: 1px solid var(--bp-glass-border) !important;
-          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          box-shadow: 0 2px 16px rgba(15, 23, 42, ${isDark ? '0.32' : '0.045'}), var(--bp-glass-inset) !important;
         }
 
-        /* 顶栏搜索框圆角毛玻璃 */
+        /* 搜索框（首页顶栏用圆角胶囊，搜索页主框用与联想框协调的圆角） */
         #nav-searchform,
-        .center-search__bar .nav-search-content,
-        .search-input-wrap {
+        .center-search__bar .nav-search-content {
           border-radius: 999px !important;
           background: var(--bp-glass-bg) !important;
           backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
@@ -1571,8 +1624,17 @@
           border: 1px solid var(--bp-glass-border) !important;
           box-shadow: var(--bp-glass-inset) !important;
         }
+        .search-input-wrap {
+          border-radius: var(--bp-glass-r) !important;
+          background: var(--bp-glass-bg-strong) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        .search-input-wrap .search-button {
+          border-radius: calc(var(--bp-glass-r) - 4px) !important;
+        }
 
-        /* 顶栏弹出浮层与下拉菜单 */
+        /* 弹出浮层与搜索联想下拉菜单（高清晰磨砂，绝不透底模糊字） */
         .v-popover-content,
         .search-panel,
         .trending-panel,
@@ -1583,15 +1645,20 @@
         .message-panel-popover,
         .vip-popover,
         .bili-header .popover-video-card {
-          background: var(--bp-glass-bg-strong) !important;
-          backdrop-filter: blur(calc(var(--bp-glass-blur) + 4px)) saturate(180%) !important;
-          -webkit-backdrop-filter: blur(calc(var(--bp-glass-blur) + 4px)) saturate(180%) !important;
+          background: var(--bp-glass-bg-popup) !important;
+          backdrop-filter: blur(calc(var(--bp-glass-blur) + 6px)) saturate(185%) !important;
+          -webkit-backdrop-filter: blur(calc(var(--bp-glass-blur) + 6px)) saturate(185%) !important;
           border: 1px solid var(--bp-glass-border) !important;
           border-radius: var(--bp-glass-r) !important;
-          box-shadow: 0 18px 44px rgba(0, 0, 0, ${isDark ? '0.45' : '0.14'}), var(--bp-glass-inset) !important;
+          box-shadow: 0 18px 44px -8px rgba(15, 23, 42, ${isDark ? '0.52' : '0.15'}), var(--bp-glass-inset) !important;
+        }
+        .search-input-wrap .search-panel {
+          margin-top: 8px !important;
+          overflow: hidden !important;
         }
 
-        /* 首页频道分区栏 & 换一换按钮 */
+        /* 搜索页筛选按钮 & 首页频道按钮圆角协调 */
+        .search-condition-row .vui_button,
         .bili-header__channel .channel-items__left .channel-link,
         .bili-header__channel .channel-items__right .channel-link__right,
         .feed-roll-btn .roll-btn,
@@ -1623,38 +1690,76 @@
           overflow: hidden !important;
         }
         .bili-video-card .bili-video-card__info {
-          padding: 4px 4px 2px !important;
+          padding: 6px 4px 2px !important;
         }
 
-        /* 播放器圆角（非全屏生效；全屏/网页全屏自动归零不留边角） */
+        /* ==============================================================
+           播放器完整四角圆角修复：clip-path 精准裁切硬件加速视频层顶角
+           ============================================================== */
+        #playerWrap,
+        #bilibili-player {
+          border-radius: var(--bp-glass-r) !important;
+        }
         .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) {
           border-radius: var(--bp-glass-r) !important;
           overflow: hidden !important;
+          background: transparent !important;
+        }
+        .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) .bpx-player-primary-area {
+          border-radius: var(--bp-glass-r) !important;
+          overflow: hidden !important;
+          background: transparent !important;
+        }
+        .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) .bpx-player-video-area {
+          border-radius: var(--bp-glass-r) var(--bp-glass-r) 0 0 !important;
+          overflow: hidden !important;
+          clip-path: inset(0 round var(--bp-glass-r) var(--bp-glass-r) 0 0) !important;
         }
         .bpx-player-container[data-screen="full"],
-        .bpx-player-container[data-screen="web"] {
+        .bpx-player-container[data-screen="web"],
+        .bpx-player-container[data-screen="full"] .bpx-player-primary-area,
+        .bpx-player-container[data-screen="web"] .bpx-player-primary-area,
+        .bpx-player-container[data-screen="full"] .bpx-player-video-area,
+        .bpx-player-container[data-screen="web"] .bpx-player-video-area {
           border-radius: 0 !important;
+          clip-path: none !important;
           box-shadow: none !important;
         }
-        .bpx-player-sending-bar {
+
+        /* 播放器底部弹幕发送栏与视频区一体衔接 + 圆润胶囊输入条 */
+        .bpx-player-sending-area {
+          background: transparent !important;
+        }
+        .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) .bpx-player-sending-bar {
           background: var(--bp-glass-bg-strong) !important;
-          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
-          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
           border-top: 1px solid var(--bp-glass-border) !important;
+          border-radius: 0 0 var(--bp-glass-r) var(--bp-glass-r) !important;
+        }
+        .bpx-player-sending-bar .bpx-player-dm-input-wrap,
+        .bpx-player-sending-bar .bpx-player-video-inputbar {
+          border-radius: 999px !important;
+          overflow: hidden !important;
+        }
+        .bpx-player-sending-bar .bpx-player-dm-btn-send,
+        .bpx-player-sending-bar .bpx-player-dm-btn-send .bui-button {
+          border-radius: 0 999px 999px 0 !important;
         }
         .bpx-player-ctrl-playbackrate-menu,
         .bpx-player-ctrl-quality-menu,
         .bpx-player-ctrl-setting-box,
         .bpx-player-dm-setting-box {
           border-radius: var(--bp-glass-r-sm) !important;
-          backdrop-filter: blur(14px) saturate(160%) !important;
-          -webkit-backdrop-filter: blur(14px) saturate(160%) !important;
+          backdrop-filter: blur(16px) saturate(170%) !important;
+          -webkit-backdrop-filter: blur(16px) saturate(170%) !important;
           border: 1px solid rgba(255, 255, 255, 0.14) !important;
         }
 
-        ${playerGlowCss}
+        ${playerShadowCss}
 
-        /* 播放页信息区 / 工具条 / 简介 / 标签 / 评论区 / 右侧栏卡片 */
+        /* 播放页标题区 / 工具条 / 简介 / 标签 / 评论区 / 右侧栏卡片 */
+        #viewbox_report,
         .video-info-container,
         .video-toolbar-container,
         .video-desc-container,
@@ -1685,15 +1790,30 @@
           border-radius: var(--bp-glass-r) !important;
           box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
         }
+        /* 避免 #viewbox_report 与内部 .video-info-container 双层嵌套重复玻璃框 */
+        #viewbox_report .video-info-container {
+          background: transparent !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+          border: none !important;
+          box-shadow: none !important;
+          padding: 0 !important;
+          margin: 0 !important;
+        }
 
+        #viewbox_report,
         .video-info-container,
         .video-toolbar-container,
         .video-desc-container,
         .video-tag-container,
         #commentapp,
         .comment-container {
-          padding: 14px 16px !important;
+          padding: 12px 16px !important;
           margin-bottom: 12px !important;
+        }
+        .video-toolbar-container {
+          margin-top: 12px !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
         }
         .up-panel-container,
         .base-video-sections-v1,
@@ -4174,10 +4294,12 @@
     syncPanelTheme() {
       if (!this.host) return;
       const s = Store.getSettings();
-      const radius = s.glassEnabled ? Math.max(10, Math.min(26, Number(s.glassRadius) || 16)) : 16;
-      const blur = s.glassEnabled ? Math.max(10, Math.min(30, Number(s.glassBlur) || 18)) : 20;
+      const radius = s.glassEnabled ? Math.max(10, Math.min(24, Number(s.glassRadius) || 14)) : 14;
+      const blur = s.glassEnabled ? Math.max(10, Math.min(30, Number(s.glassBlur) || 20)) : 20;
+      const useLightPill = s.glassEnabled && !ThemePack.isDarkActive(s);
       this.host.style.setProperty('--bp-panel-r', `${radius}px`);
       this.host.style.setProperty('--bp-panel-blur', `${blur}px`);
+      this.shadow?.getElementById('bp-pill')?.classList.toggle('light', useLightPill);
     },
 
     getStyles() {
@@ -4202,7 +4324,7 @@
         }
         *, *::before, *::after { box-sizing: border-box; }
 
-        /* 悬浮胶囊 */
+        /* 悬浮胶囊（自动随美化包适配亮色水晶 / 暗色曜石毛玻璃） */
         .bp-pill {
           position: fixed;
           right: 16px;
@@ -4210,23 +4332,35 @@
           pointer-events: auto;
           display: flex;
           align-items: center;
-          gap: 8px;
-          padding: 6px 12px 6px 7px;
+          gap: 7px;
+          padding: 5px 11px 5px 6px;
           border-radius: 999px;
-          background: rgba(20, 22, 28, 0.86);
-          backdrop-filter: blur(14px);
-          -webkit-backdrop-filter: blur(14px);
-          border: 1px solid rgba(251, 114, 153, 0.42);
-          box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(255,255,255,0.05) inset;
+          background: rgba(18, 22, 34, 0.78);
+          backdrop-filter: blur(18px) saturate(170%);
+          -webkit-backdrop-filter: blur(18px) saturate(170%);
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10);
           cursor: pointer;
           user-select: none;
-          transition: transform 0.2s ease, opacity 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
-          color: #fff;
+          transition: transform 0.2s ease, opacity 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+          color: #f3f4f6;
+        }
+        .bp-pill.light {
+          background: rgba(255, 255, 255, 0.76);
+          border: 1px solid rgba(15, 23, 42, 0.09);
+          box-shadow: 0 6px 20px -4px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+          color: #1e293b;
+        }
+        .bp-pill.light .bp-pill-count {
+          color: #475569;
+        }
+        .bp-pill.light .bp-pill-avatar {
+          border-color: rgba(15, 23, 42, 0.12);
         }
         .bp-pill:hover {
           transform: translateY(-1px) scale(1.02);
-          border-color: var(--bp-pink);
-          box-shadow: 0 10px 32px rgba(251, 114, 153, 0.28);
+          border-color: rgba(251, 114, 153, 0.55);
+          box-shadow: 0 10px 26px -4px rgba(15, 23, 42, 0.22);
         }
         .bp-pill.docked {
           opacity: 0.55;
@@ -6008,8 +6142,8 @@
           <div class="bp-card-title"><span>💎 质感实时精调（滑动即刻预览）</span></div>
           <div class="bp-filter-row">
             <span>全局圆角</span>
-            <input class="bp-slider" type="range" id="bp-g-radius" min="8" max="28" value="${s.glassRadius}" />
-            <span class="bp-muted" id="bp-g-radius-v">${s.glassRadius}px</span>
+            <input class="bp-slider" type="range" id="bp-g-radius" min="8" max="24" value="${Math.min(24, s.glassRadius)}" />
+            <span class="bp-muted" id="bp-g-radius-v">${Math.min(24, s.glassRadius)}px</span>
           </div>
           <div class="bp-filter-row">
             <span>毛玻璃模糊</span>
@@ -6066,11 +6200,11 @@
           glassEnabled: true,
           glassPreset: 'sakura',
           glassDarkTone: false,
-          glassRadius: 16,
-          glassBlur: 18,
-          glassOpacity: 72,
+          glassRadius: 14,
+          glassBlur: 20,
+          glassOpacity: 76,
           glassHoverLift: true,
-          glassPlayerGlow: true,
+          glassPlayerGlow: false,
           glassWallpaperDim: 22,
         });
         ThemePack.apply();

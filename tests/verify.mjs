@@ -431,6 +431,9 @@ for (const presetId of Object.keys(GLASS_PRESETS)) {
   assert.ok(css.includes('--bp-glass-blur: 22px;'), `Preset ${presetId} should apply blur`);
   assert.ok(css.includes('backdrop-filter: blur(var(--bp-glass-blur))'), `Preset ${presetId} should apply glass blur`);
   assert.ok(css.includes('.bpx-player-container[data-screen="full"]'), `Preset ${presetId} must reset fullscreen border-radius`);
+  assert.ok(css.includes('clip-path: inset(0 round var(--bp-glass-r) var(--bp-glass-r) 0 0)'), `Preset ${presetId} must clip GPU video top corners`);
+  assert.ok(css.includes('clip-path: none !important;'), `Preset ${presetId} must reset clip-path in fullscreen`);
+  assert.ok(css.includes('.search-input-wrap .search-panel') && css.includes('z-index: 2600 !important;'), `Preset ${presetId} must keep search dropdown above result cards`);
   if (presetId === 'midnight' || presetId === 'custom') {
     assert.ok(css.includes('--text1: #f3f4f6 !important;'), `Dark preset ${presetId} should remap Bilibili dark tokens`);
   }

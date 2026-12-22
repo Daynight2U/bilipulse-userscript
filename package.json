@@ -1,6 +1,6 @@
 {
   "name": "bilipulse-userscript",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "BiliPulse · 电脑端 Bilibili(B站) 零依赖全能油猴脚本：无感多账号同时在线秒切（永不互踢）+ 0.1x~16x自定义倍速 + 高清音视频本地无损合并下载（免FFmpeg）+ 圆角毛玻璃全站美化包",
   "keywords": [
     "bilibili",
