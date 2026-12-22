@@ -1,20 +1,17 @@
-<div align="center">
-
 # ⚡ BiliPulse · B站全能增强助手
 
 **一个零依赖油猴脚本，搞定电脑端 Bilibili 无感多账号秒切 · 16x 自由倍速 · 音视频免 FFmpeg 本地合并下载 · 全站圆角毛玻璃美化**
 
-[![Install](https://img.shields.io/badge/🚀_GitHub_一键安装-Tampermonkey-fb7299?style=for-the-badge)](https://raw.githubusercontent.com/Daynight2U/bilipulse-userscript/main/bilipulse.user.js)
+[![GreasyFork](https://img.shields.io/badge/🍴_Greasy_Fork-一键安装-670000?style=for-the-badge)](https://greasyfork.org/zh-CN/scripts/612439)
 [![ScriptCat](https://img.shields.io/badge/🐱_ScriptCat_脚本站-国内高速安装-00aeec?style=for-the-badge)](https://scriptcat.org/zh-CN/script-show-page/9807)
+[![GitHub Install](https://img.shields.io/badge/🚀_GitHub_直链-一键安装-fb7299?style=for-the-badge)](https://raw.githubusercontent.com/Daynight2U/bilipulse-userscript/main/bilipulse.user.js)
 [![GitHub Stars](https://img.shields.io/github/stars/Daynight2U/bilipulse-userscript?style=for-the-badge&color=f59e0b)](https://github.com/Daynight2U/bilipulse-userscript/stargazers)
 [![CI](https://img.shields.io/github/actions/workflow/status/Daynight2U/bilipulse-userscript/ci.yml?style=for-the-badge&label=CI%20Verify)](https://github.com/Daynight2U/bilipulse-userscript/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](./LICENSE)
 
 [🚀 一键安装](#-30-秒极速安装) · [🔥 为什么选它](#-痛点终结为什么选择-bilipulse) · [✨ 核心功能](#-核心功能详解) · [⌨️ 快捷键](#️-快捷键速查) · [🔬 硬核技术](#-零依赖硬核实现) · [❓ 常见问题](#-常见问题-faq)
 
-> 如果这个脚本帮到了你，欢迎点一个右上角的 **⭐ Star**，让更多 B 站重度用户发现它！
-
-</div>
+> 如果这个脚本帮到了你，欢迎前往 **[GitHub 仓库 Daynight2U/bilipulse-userscript](https://github.com/Daynight2U/bilipulse-userscript)** 点一个 **⭐ Star** 支持一下，让更多 B 站重度用户发现它！
 
 ---
 
@@ -80,6 +77,7 @@
 ### 方式一：脚本站 / 一键在线安装（推荐，自动同步更新）
 已安装油猴扩展的浏览器，直接任选下方入口点击「安装」即可：
 
+- 🍴 **Greasy Fork（全球最大油猴脚本站，已自动同步 GitHub）**：👉 **[前往 Greasy Fork 安装 BiliPulse](https://greasyfork.org/zh-CN/scripts/612439)**
 - 🐱 **ScriptCat 脚本站（国内访问流畅，已自动同步 GitHub）**：👉 **[前往 ScriptCat 安装 BiliPulse](https://scriptcat.org/zh-CN/script-show-page/9807)**
 - 🚀 **GitHub Raw 直链安装**：👉 **[一键安装 `bilipulse.user.js`](https://raw.githubusercontent.com/Daynight2U/bilipulse-userscript/main/bilipulse.user.js)**
 
@@ -158,11 +156,7 @@ B 站网页端点击官方「退出登录」时会请求注销接口，使当前
 - 欢迎 Fork & Pull Request 一起把电脑端 B 站体验做到极致！
 - 如果喜欢 **BiliPulse**，别忘了点个 **⭐ Star** 支持一下！
 
-<div align="center">
-
 [![Star History Chart](https://api.star-history.com/svg?repos=Daynight2U/bilipulse-userscript&type=Date)](https://star-history.com/#Daynight2U/bilipulse-userscript&Date)
-
-</div>
 
 ## 📄 开源协议
 
