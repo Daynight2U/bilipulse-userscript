@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.2.0
+// @version      1.2.1
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
 // @author       Daynight2U
@@ -1434,11 +1434,20 @@
             --bg3: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
             --bg1_float: rgba(20, 25, 38, ${opPopup.toFixed(2)}) !important;
             --bg2_float: rgba(28, 34, 52, ${opPopup.toFixed(2)}) !important;
+            --bg1_rgb: 18, 22, 34 !important;
+            --bg2_rgb: 24, 29, 44 !important;
+            --bg3_rgb: 32, 39, 58 !important;
+            --bg1_float_rgb: 20, 25, 38 !important;
             --Wh0: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
+            --Wh0_rgb: 18, 22, 34 !important;
             --Wh0_u: #f3f4f6 !important;
+            --Wh0_u_rgb: 243, 244, 246 !important;
             --Ga0: rgba(15, 19, 30, ${op.toFixed(2)}) !important;
+            --Ga0_rgb: 15, 19, 30 !important;
             --Ga1: rgba(255, 255, 255, 0.07) !important;
+            --Ga1_rgb: 32, 39, 58 !important;
             --Ga2: rgba(255, 255, 255, 0.12) !important;
+            --Ga2_rgb: 44, 52, 74 !important;
             --graph_bg_thin: rgba(255, 255, 255, 0.06) !important;
             --graph_bg_regular: rgba(255, 255, 255, 0.10) !important;
             --graph_bg_thick: rgba(255, 255, 255, 0.15) !important;
@@ -1837,6 +1846,150 @@
           border-radius: 999px !important;
           background: var(--bp-glass-bg-soft) !important;
           border: 1px solid var(--bp-glass-border) !important;
+        }
+
+        /* ==============================================================
+           消息中心全面适配 (message.bilibili.com：系统通知 / 我的消息 / 回复 / @ / 赞 / 设置)
+           ============================================================== */
+        .message-bgc,
+        .message-bg {
+          display: none !important;
+        }
+        .message-layout {
+          background: transparent !important;
+          padding: 14px 0 !important;
+          gap: 12px !important;
+          box-sizing: border-box !important;
+        }
+        .message-aside {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          box-sizing: border-box !important;
+          overflow: hidden !important;
+        }
+        .message-sidebar__title {
+          color: ${isDark ? '#f3f4f6' : '#1e293b'} !important;
+        }
+        .message-sidebar ul {
+          padding: 0 8px !important;
+        }
+        .message-sidebar ul li {
+          padding-left: 24px !important;
+          border-radius: var(--bp-glass-r-sm) !important;
+          margin-bottom: 2px !important;
+          transition: background 0.16s ease, color 0.16s ease !important;
+        }
+        .message-sidebar ul li:hover,
+        .message-sidebar ul li.is-active {
+          background: ${isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.05)'} !important;
+        }
+        .message-sidebar__item-icon {
+          left: 10px !important;
+        }
+        .message-sidebar__div {
+          border-top: 1px solid var(--bp-glass-border) !important;
+          margin: 10px 12px !important;
+        }
+
+        .message-main {
+          background: transparent !important;
+          flex: 1 !important;
+          min-width: 0 !important;
+          width: auto !important;
+          padding-top: 0 !important;
+          display: flex !important;
+          flex-direction: column !important;
+        }
+        .message-header {
+          width: 100% !important;
+          margin: 0 0 10px 0 !important;
+          padding: 0 16px !important;
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          color: ${isDark ? '#f3f4f6' : '#1e293b'} !important;
+          font-weight: 600 !important;
+        }
+        .message-content {
+          height: calc(100% - 52px) !important;
+          padding: 0 !important;
+          scrollbar-width: thin;
+          scrollbar-color: ${isDark ? 'rgba(255,255,255,0.18)' : 'rgba(15,23,42,0.16)'} transparent;
+        }
+        .message-content__wrapper:not(.m-infinite-scroll) {
+          padding-right: 0 !important;
+        }
+        .message-content__wrapper.m-infinite-scroll {
+          padding-right: 6px !important;
+        }
+
+        /* 系统通知 / 回复 / @ / 赞 / 设置卡片 */
+        .message-box-shadow {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          overflow: hidden !important;
+        }
+        .system .system-layout .system-list .system-item {
+          margin-bottom: 12px !important;
+        }
+        .message-reply-box__input {
+          border-radius: var(--bp-glass-r-sm) !important;
+          background: ${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.72)'} !important;
+          border-color: var(--bp-glass-border) !important;
+        }
+        .message-reply-box__pub {
+          border-radius: var(--bp-glass-r-sm) !important;
+        }
+
+        /* 我的消息 · 私信 IM 聊天面板（CSS Module 哈希无关前缀选择器） */
+        [class^="_IM_"],
+        [class*=" _IM_"] {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          box-sizing: border-box !important;
+          overflow: hidden !important;
+        }
+        [class^="_ChatWindow_"],
+        [class*=" _ChatWindow_"],
+        [class^="_MessageList_"],
+        [class*=" _MessageList_"] {
+          background: ${isDark ? 'rgba(11, 14, 23, 0.36)' : 'rgba(241, 245, 249, 0.42)'} !important;
+        }
+        [class^="_ChatListBottomBar_"],
+        [class*=" _ChatListBottomBar_"],
+        [class^="_ChatLimit_"],
+        [class*=" _ChatLimit_"] {
+          background: ${isDark ? 'rgba(18, 22, 34, 0.55)' : 'rgba(255, 255, 255, 0.55)'} !important;
+          border-color: var(--bp-glass-border) !important;
+        }
+        [class^="_SessionItem_"],
+        [class*=" _SessionItem_"] {
+          transition: background 0.15s ease !important;
+        }
+        [class^="_SessionItem_"]:hover,
+        [class*=" _SessionItem_"]:hover,
+        [class^="_SessionItemIsActive_"],
+        [class*=" _SessionItemIsActive_"] {
+          background: ${isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.05)'} !important;
+        }
+        [class^="_MessageSendBox__SendBtn_"],
+        [class*=" _MessageSendBox__SendBtn_"] {
+          border-radius: 999px !important;
         }
 
         ${hoverLiftCss}

@@ -434,8 +434,10 @@ for (const presetId of Object.keys(GLASS_PRESETS)) {
   assert.ok(css.includes('clip-path: inset(0 round var(--bp-glass-r) var(--bp-glass-r) 0 0)'), `Preset ${presetId} must clip GPU video top corners`);
   assert.ok(css.includes('clip-path: none !important;'), `Preset ${presetId} must reset clip-path in fullscreen`);
   assert.ok(css.includes('.search-input-wrap .search-panel') && css.includes('z-index: 2600 !important;'), `Preset ${presetId} must keep search dropdown above result cards`);
+  assert.ok(css.includes('.message-bgc') && css.includes('.message-aside') && css.includes('[class^="_IM_"]'), `Preset ${presetId} must adapt message.bilibili.com system & whisper pages`);
   if (presetId === 'midnight' || presetId === 'custom') {
     assert.ok(css.includes('--text1: #f3f4f6 !important;'), `Dark preset ${presetId} should remap Bilibili dark tokens`);
+    assert.ok(css.includes('--bg1_rgb: 18, 22, 34 !important;'), `Dark preset ${presetId} must override --bg1_rgb for rgba() sidebars`);
   }
   if (presetId === 'custom') {
     assert.ok(css.includes('url("https://example.com/bg.jpg")'), 'Custom wallpaper URL should be rendered');
