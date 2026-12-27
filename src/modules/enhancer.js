@@ -3,10 +3,13 @@
   // ============================================================================
   const PageEnhancer = {
     styleEl: null,
+    CARD_SELECTOR: '.bili-video-card, .feed-card, .bili-feed-card, .video-list-item',
+    hasActiveKeywords: false,
 
     apply() {
       const s = Store.getSettings();
       this.autoCloseLoginModal = s.autoCloseLoginModal;
+      this.hasActiveKeywords = this.normalizeKeywords(s.filterKeywords).length > 0;
       const rules = [`
         button.bp-listen {
           display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
@@ -46,7 +49,7 @@
           ${grid} > :is(.feed-card,.bili-video-card,.floor-single-card) {
             margin-top: 0 !important;
           }
-          ${grid} > .feed-card${excludeAds} {
+          ${grid} > .feed-card${excludeAds}:not([data-bp-kw-hidden="1"]):not(:has([data-bp-kw-hidden="1"])) {
             display: block !important;
           }
         `);
@@ -99,7 +102,13 @@
         `);
       }
 
-      rules.push('[data-bp-kw-hidden="1"] { display: none !important; }');
+      rules.push(`
+        [data-bp-kw-hidden="1"],
+        .recommended-container_floor-aside > .container > .feed-card[data-bp-kw-hidden="1"],
+        .recommended-container_floor-aside > .container > .feed-card:has([data-bp-kw-hidden="1"]) {
+          display: none !important;
+        }
+      `);
 
       if (!this.styleEl) {
         this.styleEl = document.createElement('style');
@@ -179,21 +188,28 @@
       if (!root || typeof root.querySelectorAll !== 'function') return { hidden: 0 };
       const s = Store.getSettings();
       const keywords = this.normalizeKeywords(s.filterKeywords);
-      const cardSelector = '.bili-video-card, .feed-card, .bili-feed-card, .video-list-item';
+      this.hasActiveKeywords = keywords.length > 0;
+      const cardSelector = this.CARD_SELECTOR;
 
       if (keywords.length === 0 || (!force && !this.isFilterablePage())) {
+        if (typeof root.getAttribute === 'function' && root.getAttribute('data-bp-kw-hidden') === '1') {
+          root.removeAttribute('data-bp-kw-hidden');
+        }
         root.querySelectorAll('[data-bp-kw-hidden="1"]').forEach((el) => {
           el.removeAttribute('data-bp-kw-hidden');
         });
         return { hidden: 0 };
       }
 
-      const nodes = Array.from(root.querySelectorAll(cardSelector));
+      const cardSet = new Set(Array.from(root.querySelectorAll(cardSelector)));
       if (typeof root.matches === 'function' && root.matches(cardSelector)) {
-        nodes.unshift(root);
+        cardSet.add(root);
+      } else if (typeof root.closest === 'function') {
+        const parentCard = root.closest(cardSelector);
+        if (parentCard) cardSet.add(parentCard);
       }
       let hidden = 0;
-      for (const card of nodes) {
+      for (const card of cardSet) {
         const authorEl = card.querySelector?.('.bili-video-card__info--author, .up-name, .author');
         const author = authorEl?.textContent || '';
         const hit = this.matchFilterKeyword(card.textContent || '', keywords, author);

@@ -152,10 +152,14 @@
       this.applyAutoScreenMode();
       this.applyAutoBestQuality();
 
-      // 切分 P / 下一集后自动延续听视频模式
+      // 切分 P / 下一集后自动延续听视频模式（单次失败后停用自动续播，防止无限重试）
       if (this.listenAutoContinue && !this.listenSession && media && this.listenLayout?.button?.isConnected) {
-        const player = this.getPlayerContainer();
-        if (player) this.startListening(player, this.listenLayout.button, media);
+        const curKey = UrlCleaner.getVideoKey();
+        if (this.listenFailedKey !== curKey && this.listenAttemptedKey !== curKey) {
+          this.listenAttemptedKey = curKey;
+          const player = this.getPlayerContainer();
+          if (player) this.startListening(player, this.listenLayout.button, media);
+        }
       }
     },
 
@@ -867,10 +871,11 @@
       });
       refresh();
 
-      // 全站只筛选播放器挂载、登录弹窗和顶部提示，不读取整棵新增子树的文本。
+      // 全站只筛选播放器挂载、登录弹窗、顶部提示与增量新增的视频卡片，不读取无关子树文本。
       const login = '.bili-mini-close-icon, .login-tip .close-btn, .unlogin-popover .close';
       let pending = false;
       const notices = new Set([root]);
+      const filterRoots = new Set();
       const flush = () => {
         pending = false;
         for (const node of notices) {
@@ -880,9 +885,12 @@
         if (PageEnhancer.autoCloseLoginModal) {
           PageEnhancer.dismissLoginModal();
         }
-        if (Store.getSettings().filterKeywords?.length > 0 && PageEnhancer.isFilterablePage()) {
-          PageEnhancer.applyKeywordFilter(document);
+        if (filterRoots.size > 0 && PageEnhancer.hasActiveKeywords && PageEnhancer.isFilterablePage()) {
+          for (const node of filterRoots) {
+            if (node.isConnected) PageEnhancer.applyKeywordFilter(node);
+          }
         }
+        filterRoots.clear();
       };
       const queue = () => {
         if (!pending) {
@@ -893,6 +901,7 @@
       queue();
       new MutationObserver(records => {
         if (player && !player.isConnected) schedule();
+        const shouldFilter = PageEnhancer.hasActiveKeywords && PageEnhancer.isFilterablePage();
         for (const { target, addedNodes } of records) {
           if (!addedNodes.length) continue;
           const inside = player?.contains(target);
@@ -901,6 +910,16 @@
             if (!player && contains(node, playerSelector)) schedule();
             if (PageEnhancer.autoCloseLoginModal && contains(node, login)) queue();
             if (inside) continue;
+            if (shouldFilter) {
+              const cardHit = node.nodeType === 1 && contains(node, PageEnhancer.CARD_SELECTOR)
+                ? node
+                : target.closest?.(PageEnhancer.CARD_SELECTOR);
+              if (cardHit) {
+                if (filterRoots.size < 64) filterRoots.add(cardHit);
+                else { filterRoots.clear(); filterRoots.add(root); }
+                queue();
+              }
+            }
             if (node.nodeType === 3 ? node.data.includes('浏览器插件影响') :
                 node.nodeType === 1 && (target === root || target.closest('header, .bili-header') ||
                   node.matches('[class*="notice" i], [class*="warning" i], [class*="tip" i]') ||

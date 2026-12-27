@@ -33,7 +33,7 @@ describe('P · Chromium 播放器最小页面', () => {
       const label = document.querySelector('.bpx-player-ctrl-playbackrate-result');
       new MutationObserver(ms => { labelChanges += ms.length; }).observe(label, { childList: true });
     });
-    await page.addScriptTag({ content: source.replace('    bootstrap();', '    window.testDownloader = MediaDownloader; bootstrap();') });
+    await page.addScriptTag({ content: source.replace('    bootstrap();', '    window.testDownloader = MediaDownloader; window.testEnhancer = PageEnhancer; bootstrap();') });
     await page.waitForSelector('[data-bp-custom]', { state: 'attached', timeout: 5000 });
     await page.waitForTimeout(250);
   });
@@ -260,5 +260,56 @@ describe('P · Chromium 播放器最小页面', () => {
     });
     for (const mode of modes.slice(0, 2)) assert.deepEqual(mode, ['14px', 'clip', false, false, true]);
     for (const mode of modes.slice(2)) assert.deepEqual(mode, ['0px', 'visible', true, true, true]);
+  });
+
+  test('v1.6.1 · 首页隐藏轮播下关键词过滤实时生效且动态卡片自动隐藏', async () => {
+    const result = await page.evaluate(async () => {
+      const settingsKey = 'bp_settings_v1';
+      const cur = window.GM_getValue(settingsKey, {});
+      window.GM_setValue(settingsKey, { ...cur, hideHomeCarousel: true, hideHomeAds: true, filterKeywords: ['屏蔽测试'] });
+      window.testEnhancer.apply();
+
+      const gridWrap = document.createElement('div');
+      gridWrap.className = 'recommended-container_floor-aside';
+      const container = document.createElement('div');
+      container.className = 'container';
+      gridWrap.append(container);
+      document.body.append(gridWrap);
+
+      try {
+        const makeCard = (text) => {
+          const card = document.createElement('div');
+          card.className = 'feed-card';
+          card.innerHTML = `<div class="bili-video-card"><div class="bili-video-card__info--tit">${text}</div></div>`;
+          return card;
+        };
+        const badCard = makeCard('这是屏蔽测试视频');
+        const goodCard = makeCard('这是正常视频');
+        container.append(badCard, goodCard);
+
+        // 模拟增量过滤命中新卡片（并验证内层卡片被标记时外层 feed-card 也会隐藏）
+        const innerBad = makeCard('这是屏蔽测试视频2');
+        const innerTarget = innerBad.querySelector('.bili-video-card');
+        container.append(innerBad);
+        window.testEnhancer.applyKeywordFilter(badCard, { force: true });
+        window.testEnhancer.applyKeywordFilter(innerTarget, { force: true });
+
+        const cssText = document.getElementById('bilipulse-enhance-style')?.textContent || '';
+        return {
+          hasExcludeRule: cssText.includes(':not([data-bp-kw-hidden="1"])'),
+          badDisplay: getComputedStyle(badCard).display,
+          innerBadDisplay: getComputedStyle(innerBad).display,
+          goodDisplay: getComputedStyle(goodCard).display,
+        };
+      } finally {
+        gridWrap.remove();
+        window.GM_setValue(settingsKey, cur);
+        window.testEnhancer.apply();
+      }
+    });
+    assert.equal(result.hasExcludeRule, true);
+    assert.equal(result.badDisplay, 'none');
+    assert.equal(result.innerBadDisplay, 'none');
+    assert.notEqual(result.goodDisplay, 'none');
   });
 });

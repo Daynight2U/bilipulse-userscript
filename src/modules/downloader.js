@@ -465,10 +465,19 @@
       });
     },
 
+    parseContentRange(headersStr) {
+      if (!headersStr || typeof headersStr !== 'string') return null;
+      const m = headersStr.match(/content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+      if (!m) return null;
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      const total = m[3] === '*' ? 0 : Number(m[3]);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+      return { start, end, total: Number.isFinite(total) ? total : 0 };
+    },
+
     parseContentRangeTotal(headersStr) {
-      if (!headersStr || typeof headersStr !== 'string') return 0;
-      const m = headersStr.match(/content-range:\s*bytes\s+\d+-\d+\/(\d+)/i);
-      return m ? Number(m[1]) || 0 : 0;
+      return this.parseContentRange(headersStr)?.total || 0;
     },
 
     requestRangeSlice(url, start, end, onProgress, signal = null) {
@@ -517,10 +526,19 @@
       if (signal?.aborted) throw new Error('__ABORTED__');
       const startTs = Date.now();
       const probe = await this.requestRangeSlice(url, 0, 0, null, signal);
-      const total = this.parseContentRangeTotal(probe.responseHeaders);
+      const probeRange = this.parseContentRange(probe.responseHeaders);
+      const total = probeRange?.total || 0;
 
-      // 服务器不支持 206 分块或体积小于单块阈值时，无缝回退为整文件下载
-      if (probe.status !== 206 || !probe.response || probe.response.byteLength < 1 || total <= chunkSize) {
+      // 服务器不支持 206 分块、返回范围异常或体积小于单块阈值时，无缝回退为整文件下载
+      if (
+        probe.status !== 206 ||
+        !probeRange ||
+        probeRange.start !== 0 ||
+        probeRange.end !== 0 ||
+        !probe.response ||
+        probe.response.byteLength !== 1 ||
+        total <= chunkSize
+      ) {
         if (probe.status === 200 && probe.response && probe.response.byteLength > 0 && (total === 0 || probe.response.byteLength === total)) {
           return probe.response;
         }
@@ -552,11 +570,20 @@
               },
               signal
             );
-            if (res.status === 200 && res.response && res.response.byteLength === total) {
+            if (res.status === 200 && res.response && res.response.byteLength === total && new Uint8Array(res.response)[0] === out[0]) {
               return res.response;
             }
-            if (res.status !== 206 || !res.response || res.response.byteLength !== expectedLen) {
-              throw new Error(`分块返回异常状态 ${res.status}`);
+            const chunkRange = this.parseContentRange(res.responseHeaders);
+            if (
+              res.status !== 206 ||
+              !res.response ||
+              res.response.byteLength !== expectedLen ||
+              !chunkRange ||
+              chunkRange.start !== offset ||
+              chunkRange.end !== end ||
+              (chunkRange.total !== 0 && chunkRange.total !== total)
+            ) {
+              throw new Error(`分块范围校验失败 (${offset}-${end}/${total}，实际状态 ${res.status})`);
             }
             fetched = res.response;
             break;
@@ -626,13 +653,27 @@
       }
     },
 
-    async saveChunksToDisk(chunks, filename, mime, fileHandle = null) {
+    async saveChunksToDisk(chunks, filename, mime, fileHandle = null, signal = null) {
+      if (signal?.aborted) throw new Error('__ABORTED__');
       if (fileHandle && typeof fileHandle.createWritable === 'function') {
         const writable = await fileHandle.createWritable();
+        const MAX_SLICE = 4 * 1024 * 1024;
         try {
           for (const chunk of chunks) {
-            await writable.write(chunk);
+            if (signal?.aborted) throw new Error('__ABORTED__');
+            const view = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+            if (view.byteLength <= MAX_SLICE) {
+              await writable.write(view);
+              if (signal?.aborted) throw new Error('__ABORTED__');
+            } else {
+              for (let pos = 0; pos < view.byteLength; pos += MAX_SLICE) {
+                if (signal?.aborted) throw new Error('__ABORTED__');
+                await writable.write(view.subarray(pos, Math.min(view.byteLength, pos + MAX_SLICE)));
+                if (signal?.aborted) throw new Error('__ABORTED__');
+              }
+            }
           }
+          if (signal?.aborted) throw new Error('__ABORTED__');
           await writable.close();
         } catch (err) {
           try { await writable.abort?.(); } catch {}
@@ -640,6 +681,7 @@
         }
         return 'stream';
       }
+      if (signal?.aborted) throw new Error('__ABORTED__');
       this.saveBlob(new Blob(chunks, { type: mime }), filename);
       return 'blob';
     },
@@ -748,7 +790,11 @@
         if (signal.aborted) throw new Error('__ABORTED__');
 
         // 优先流式直写磁盘；否则用分片视图数组构造 Blob 避免二次拷贝
-        const saveMode = await this.saveChunksToDisk(chunks, filename, 'video/mp4', fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        const saveMode = await this.saveChunksToDisk(chunks, filename, 'video/mp4', fileHandle, signal);
         videoBuf = null;
         audioBuf = null;
 
@@ -782,7 +828,11 @@
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
         }, signal, { estimatedBytes: audio.estimatedBytes || 0 });
-        await this.saveChunksToDisk([new Uint8Array(buf)], filename, mime, fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, mime, fileHandle, signal);
         UIManager.toast(`🎵 纯音频已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -808,7 +858,11 @@
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
         }, signal, { estimatedBytes: video.estimatedBytes || 0 });
-        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle, signal);
         UIManager.toast(`🎞️ 纯视频轨已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -834,7 +888,11 @@
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
         }, signal, { estimatedBytes: mp4.size || 0 });
-        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle, signal);
         UIManager.toast(`⚡ 官方 MP4 已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },

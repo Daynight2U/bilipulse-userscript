@@ -595,7 +595,7 @@ test('画中画 · togglePictureInPicture 支持进入/退出并同步倍速', a
   assert.equal(pipExited, true);
 });
 
-test('配置导入导出 · v1.6.0 新字段完整往返', () => {
+test('配置导入导出 · v1.6.1 新字段完整往返', () => {
   const { store } = setup();
   store.saveSettings({
     chunkedDownload: false,
@@ -605,7 +605,7 @@ test('配置导入导出 · v1.6.0 新字段完整往返', () => {
     filterKeywords: ['剧透', 'up:营销号'],
   });
   const exported = store.exportAllConfig();
-  assert.equal(exported.version, '1.6.0');
+  assert.equal(exported.version, '1.6.1');
   assert.equal(exported.settings.hotkeys.togglePip, 'Alt+KeyO');
   assert.deepEqual(exported.settings.filterKeywords, ['剧透', 'up:营销号']);
   assert.equal(exported.settings.chunkedDownload, false);
@@ -621,4 +621,179 @@ test('配置导入导出 · v1.6.0 新字段完整往返', () => {
   assert.equal(restored.chunkedDownload, false);
   assert.equal(restored.useWorkerMux, false);
   assert.equal(restored.preferStreamSave, true);
+});
+
+test('v1.6.1 · 首页隐藏轮播样式不覆盖关键词过滤隐藏且支持增量过滤', () => {
+  const { ctx, store } = setup();
+  const pe = ctx.api.PageEnhancer;
+  const styleEl = { id: '', textContent: '' };
+  ctx.document.head = { appendChild() {} };
+  ctx.document.documentElement = { appendChild() {} };
+  ctx.document.createElement = () => styleEl;
+  store.saveSettings({ hideHomeCarousel: true, hideHomeAds: true, filterKeywords: ['屏蔽词'] });
+  pe.apply();
+  assert.equal(pe.hasActiveKeywords, true);
+  assert.match(styleEl.textContent, /:not\(\[data-bp-kw-hidden="1"\]\):not\(:has\(\[data-bp-kw-hidden="1"\]\)\)/);
+  assert.match(styleEl.textContent, /\.feed-card\[data-bp-kw-hidden="1"\]/);
+
+  // 模拟动态新增卡片增量过滤（自身匹配 CARD_SELECTOR）
+  const attrs = new Map();
+  const card = {
+    textContent: '包含屏蔽词的新视频',
+    matches: (sel) => sel.includes('.feed-card'),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+  };
+  const res = pe.applyKeywordFilter(card, { force: true });
+  assert.equal(res.hidden, 1);
+  assert.equal(attrs.get('data-bp-kw-hidden'), '1');
+
+  store.saveSettings({ filterKeywords: [] });
+  pe.applyKeywordFilter(card, { force: true });
+  assert.equal(pe.hasActiveKeywords, false);
+  assert.equal(attrs.get('data-bp-kw-hidden'), undefined);
+});
+
+test('v1.6.1 · 磁盘流式写入在取消后立即中止且不关闭提交', async () => {
+  const { dl } = setup();
+  const controller = new AbortController();
+  const written = [];
+  let aborted = false;
+  let closed = false;
+  const handle = {
+    async createWritable() {
+      return {
+        async write(chunk) {
+          written.push(Array.from(chunk));
+          if (written.length === 1) controller.abort();
+        },
+        async close() { closed = true; },
+        async abort() { aborted = true; },
+      };
+    },
+  };
+  await assert.rejects(
+    () => dl.saveChunksToDisk(
+      [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])],
+      'cancel.mp4',
+      'video/mp4',
+      handle,
+      controller.signal
+    ),
+    /__ABORTED__/
+  );
+  assert.equal(written.length, 1);
+  assert.equal(aborted, true);
+  assert.equal(closed, false);
+});
+
+test('v1.6.1 · 分块下载拒绝 Content-Range 起止位置不匹配的错误片段', async () => {
+  const { ctx, dl } = setup();
+  const payload = Uint8Array.from({ length: 20 }, (_, i) => i + 1);
+  let attemptsForChunk1 = 0;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    const [, startStr, endStr] = opts.headers.Range.match(/bytes=(\d+)-(\d+)/);
+    const start = Number(startStr);
+    const end = Number(endStr);
+    if (start === 9) {
+      attemptsForChunk1++;
+      // 返回长度相同(8)但 Content-Range 错位为 0-7 的污染片段
+      opts.onload({
+        status: 206,
+        response: payload.slice(0, 8).buffer,
+        responseHeaders: `Content-Range: bytes 0-7/${payload.length}\r\n`,
+      });
+      return { abort() {} };
+    }
+    opts.onload({
+      status: 206,
+      response: payload.slice(start, end + 1).buffer,
+      responseHeaders: `Content-Range: bytes ${start}-${end}/${payload.length}\r\n`,
+    });
+    return { abort() {} };
+  };
+  ctx.setTimeout = (fn) => { fn(); return 1; };
+  await assert.rejects(
+    () => dl.downloadChunkedSingle('https://cdn.test/corrupt.m4s', null, null, { chunkSize: 8, maxRetries: 2 }),
+    /分块范围校验失败/
+  );
+  assert.equal(attemptsForChunk1, 2);
+
+  // 第一次错位，第二次返回正确 Content-Range 时应成功恢复
+  let badOnce = true;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    const [, startStr, endStr] = opts.headers.Range.match(/bytes=(\d+)-(\d+)/);
+    const start = Number(startStr);
+    const end = Number(endStr);
+    if (start === 9 && badOnce) {
+      badOnce = false;
+      opts.onload({
+        status: 206,
+        response: payload.slice(0, 8).buffer,
+        responseHeaders: `Content-Range: bytes 0-7/${payload.length}\r\n`,
+      });
+      return { abort() {} };
+    }
+    opts.onload({
+      status: 206,
+      response: payload.slice(start, end + 1).buffer,
+      responseHeaders: `Content-Range: bytes ${start}-${end}/${payload.length}\r\n`,
+    });
+    return { abort() {} };
+  };
+  const recovered = await dl.downloadChunkedSingle('https://cdn.test/corrupt.m4s', null, null, { chunkSize: 8, maxRetries: 2 });
+  assert.deepEqual([...new Uint8Array(recovered)], [...payload]);
+});
+
+test('v1.6.1 · 听视频自动续播失败后不再无限重试，且切分 P 可保留睡眠定时', async () => {
+  const { ctx, dl } = setup();
+  const pe = ctx.api.PlayerEngine;
+  let resolveCalls = 0;
+  dl.resolveCurrentVideo = async () => {
+    resolveCalls++;
+    throw new Error('模拟无音轨');
+  };
+  const panel = { remove() {}, querySelector: () => null, querySelectorAll: () => [] };
+  const btn = { isConnected: true, textContent: '听视频', setAttribute() {} };
+  const audio = {
+    controls: false, readyState: 0, paused: true, error: null,
+    pause() {}, removeAttribute() {}, load() {}, addEventListener() {},
+  };
+  const media = {
+    isConnected: true, paused: true, currentTime: 0, playbackRate: 1, volume: 1, muted: false,
+    addEventListener() {},
+  };
+  const player = { contains: (m) => m === media, querySelector: () => null };
+
+  ctx.document.createElement = (tag) => (tag === 'audio' ? audio : panel);
+  pe.getMediaElement = () => media;
+  pe.getPlayerContainer = () => player;
+  pe.listenLayout = { button: btn };
+  pe.listenAutoContinue = true;
+  pe.listenFailedKey = '';
+  pe.listenAttemptedKey = '';
+  pe.injectNativeRateMenu = () => {};
+  pe.attachListenButton = () => {};
+  pe.applyAutoScreenMode = () => {};
+  pe.applyAutoBestQuality = () => {};
+
+  // 连续触发 3 次 tickAttach：只应解析一次并关闭 listenAutoContinue
+  pe.tickAttach();
+  await new Promise((resolve) => setImmediate(resolve));
+  pe.tickAttach();
+  pe.tickAttach();
+  assert.equal(resolveCalls, 1);
+  assert.equal(pe.listenAutoContinue, false);
+
+  // 验证切分 P 时 preserveSleep 保留剩余睡眠定时时间戳
+  const endAt = Date.now() + 600000;
+  pe.listenSleepEndAt = endAt;
+  pe.listenSession = {
+    media, button: btn, audio, panel, events: new AbortController(), key: 'BVold', active: false, position: 0,
+  };
+  pe.stopListening(false, { preserveSleep: true });
+  assert.equal(pe.listenSleepEndAt, endAt);
 });

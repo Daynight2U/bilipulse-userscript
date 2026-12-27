@@ -2,6 +2,15 @@
 
 All notable changes to **BiliPulse** are documented in this file.
 
+## [1.6.1] - 2026-12-27
+
+### Fixed
+- **Homepage Keyword Filter CSS Override**: Excluded `[data-bp-kw-hidden="1"]` and `:has([data-bp-kw-hidden="1"])` from the `hideHomeCarousel` `display: block !important` rule and raised specificity of keyword-hide CSS so matched cards always stay hidden.
+- **Dynamic Scroll Card Filtering**: Added incremental `filterRoots` tracking in `PlayerEngine.startObserver()` (no full-document rescan on unrelated mutations) so newly loaded homepage/search video cards are filtered automatically on the next frame.
+- **Download Disk Write Cancellation**: Propagated `AbortSignal` into `saveChunksToDisk()` across all 4 download paths, slicing large single-track writes into 4 MB subarrays, aborting immediately before/after writes and before `close()`, and calling `writable.abort()` instead of committing partial files.
+- **Strict `Content-Range` Validation in Chunked Download**: Added `parseContentRange()` validating exact `start`, `end`, and `total` on both the initial `bytes=0-0` probe and every subsequent `206` chunk (plus verifying byte 0 on `200` fallback) so corrupted/misaligned CDN slices are rejected and retried or failed over.
+- **Listen Mode Auto-Continue Infinite Retry**: Reset `listenAutoContinue = false` and recorded `listenFailedKey` on failure, guarded `tickAttach()` with `listenAttemptedKey` / `listenFailedKey` (manual button click clears guards), added `120ms` retry backoff between backup audio URLs, and preserved remaining sleep timer across multi-P switches.
+
 ## [1.6.0] - 2026-12-27
 
 ### Added (Modular Architecture & v1.5.0/v1.6.0 Roadmap Complete)

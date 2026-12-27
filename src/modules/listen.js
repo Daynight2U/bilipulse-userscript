@@ -3,6 +3,8 @@
   // ============================================================================
   const ListenMixin = {
     listenAutoContinue: false,
+    listenFailedKey: '',
+    listenAttemptedKey: '',
     listenSleepTimer: null,
     listenSleepEndAt: 0,
     listenSession: null,
@@ -13,7 +15,8 @@
       const anchor = player?.querySelector('.bpx-player-ctrl-playbackrate, .bpx-player-ctrl-volume');
       const session = this.listenSession;
       if (session && (session.media !== media || !session.button.isConnected || this.listenLayout?.anchor !== anchor || session.key !== UrlCleaner.getVideoKey())) {
-        this.stopListening(session.media === media);
+        const switchingPart = session.key !== UrlCleaner.getVideoKey();
+        this.stopListening(session.media === media, { preserveSleep: switchingPart && this.listenAutoContinue });
       }
       if (this.listenLayout && (!this.listenLayout.button.isConnected || this.listenLayout.anchor !== anchor)) {
         this.listenLayout.observer.disconnect();
@@ -31,8 +34,12 @@
         e.stopPropagation();
         if (this.listenSession) {
           this.listenAutoContinue = false;
+          this.listenFailedKey = '';
+          this.listenAttemptedKey = '';
           this.stopListening(true);
         } else {
+          this.listenFailedKey = '';
+          this.listenAttemptedKey = '';
           this.startListening(player, button, this.getMediaElement());
         }
       };
@@ -75,21 +82,24 @@
       this.listenSleepEndAt = 0;
     },
 
-    setListenSleepTimer(minutes, panel) {
-      this.clearListenSleepTimer();
+    startListenSleepTicker(panel, activeMin = 0) {
+      if (this.listenSleepTimer) {
+        clearInterval(this.listenSleepTimer);
+        this.listenSleepTimer = null;
+      }
       const statusEl = panel?.querySelector?.('.bp-listen-sleep-status');
-      const updateButtons = (activeMin) => {
+      const updateButtons = (min) => {
         panel?.querySelectorAll?.('[data-sleep]').forEach((btn) => {
-          btn.classList.toggle('is-active', Number(btn.dataset.sleep) === activeMin);
+          btn.classList.toggle('is-active', activeMin > 0 && Number(btn.dataset.sleep) === min);
         });
       };
-      if (!minutes || minutes <= 0) {
+      if (!this.listenSleepEndAt || this.listenSleepEndAt <= Date.now()) {
+        this.listenSleepEndAt = 0;
         if (statusEl) statusEl.textContent = '';
         updateButtons(0);
         return;
       }
-      this.listenSleepEndAt = Date.now() + minutes * 60 * 1000;
-      updateButtons(minutes);
+      updateButtons(activeMin);
       const tick = () => {
         const rem = Math.max(0, Math.ceil((this.listenSleepEndAt - Date.now()) / 1000));
         if (rem <= 0) {
@@ -104,6 +114,16 @@
       };
       tick();
       this.listenSleepTimer = setInterval(tick, 1000);
+    },
+
+    setListenSleepTimer(minutes, panel) {
+      this.clearListenSleepTimer();
+      if (!minutes || minutes <= 0) {
+        this.startListenSleepTicker(panel, 0);
+        return;
+      }
+      this.listenSleepEndAt = Date.now() + minutes * 60 * 1000;
+      this.startListenSleepTicker(panel, minutes);
     },
 
     setupListenMediaSession(audio, media) {
@@ -145,11 +165,18 @@
       }
     },
 
-    stopListening(restore) {
+    stopListening(restore, { preserveSleep = false } = {}) {
       const session = this.listenSession;
       if (!session) return;
       this.listenSession = null;
-      this.clearListenSleepTimer();
+      if (preserveSleep && this.listenSleepEndAt > Date.now()) {
+        if (this.listenSleepTimer) {
+          clearInterval(this.listenSleepTimer);
+          this.listenSleepTimer = null;
+        }
+      } else {
+        this.clearListenSleepTimer();
+      }
       this.clearListenMediaSession();
       const { media, button, audio, panel, events, key, active } = session;
       events.abort();
@@ -179,6 +206,8 @@
       const current = () => this.listenSession === session && media.isConnected && session.key === UrlCleaner.getVideoKey();
       const fail = () => {
         if (!current()) return;
+        this.listenAutoContinue = false;
+        this.listenFailedKey = session.key;
         this.stopListening(true);
         UIManager.toast('独立音轨不可用，已返回视频', 'warn');
       };
@@ -219,14 +248,20 @@
         const urls = [...new Set(track.urls.filter(Boolean))];
         let attempt = 0;
         let timeout;
+        let retryDelayTimer;
         session.position = media.currentTime;
-        const retry = () => {
+        const retry = (withBackoff = false) => {
           if (!current()) return;
           clearTimeout(timeout);
+          clearTimeout(retryDelayTimer);
           if (session.active && audio.readyState > 0) session.position = audio.currentTime;
           if (attempt >= urls.length) return fail();
+          if (withBackoff && attempt > 0) {
+            retryDelayTimer = setTimeout(() => retry(false), 120);
+            return;
+          }
           const index = attempt++;
-          timeout = setTimeout(retry, 15000);
+          timeout = setTimeout(() => retry(false), 15000);
           audio.onloadedmetadata = async () => {
             if (!current() || index !== attempt - 1) return;
             try {
@@ -237,8 +272,13 @@
                 session.starting = !media.paused;
                 session.active = true;
                 this.listenAutoContinue = true;
+                this.listenFailedKey = '';
+                this.listenAttemptedKey = session.key;
                 media.pause();
                 (player.querySelector('.bpx-player-video-area') || player).append(panel);
+                if (this.listenSleepEndAt > Date.now()) {
+                  this.startListenSleepTicker(panel, 0);
+                }
                 button.textContent = '看视频';
                 button.setAttribute('aria-pressed', 'true');
                 this.setupListenMediaSession(audio, media);
@@ -262,6 +302,7 @@
         };
         events.signal.addEventListener('abort', () => {
           clearTimeout(timeout);
+          clearTimeout(retryDelayTimer);
           audio.onloadedmetadata = null;
         });
         audio.addEventListener('play', () => { session.playing = true; }, options);
@@ -269,8 +310,8 @@
         audio.addEventListener('timeupdate', () => {
           if (audio.readyState > 0) session.position = audio.currentTime;
         }, options);
-        audio.addEventListener('error', retry, options);
-        retry();
+        audio.addEventListener('error', () => retry(true), options);
+        retry(false);
       } catch { fail(); }
     },
   };

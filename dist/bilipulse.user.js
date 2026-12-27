@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.6.0
+// @version      1.6.1
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（本地扫码添号永不互踢、静默/保进度切、防误退）、0.1x~16x自由倍速与UP主独立记忆、高清视频与纯音频无损下载（WBI签名+Worker后台fMP4合并+分块续传+流式直写）、5套圆角毛玻璃美化、画中画、自定义快捷键冲突检测、首页/搜索关键词与UP主屏蔽、字幕搜索与听视频。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC downloader with Worker fMP4 muxer & chunked Range resume, glassmorphism themes, PiP, custom hotkeys, keyword/UP filter & subtitle search.
 // @author       Daynight2U
@@ -1785,7 +1785,7 @@
     exportAllConfig() {
       return {
         app: APP_NAME,
-        version: '1.6.0',
+        version: '1.6.1',
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
         videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
@@ -3466,6 +3466,8 @@
   // ============================================================================
   const ListenMixin = {
     listenAutoContinue: false,
+    listenFailedKey: '',
+    listenAttemptedKey: '',
     listenSleepTimer: null,
     listenSleepEndAt: 0,
     listenSession: null,
@@ -3476,7 +3478,8 @@
       const anchor = player?.querySelector('.bpx-player-ctrl-playbackrate, .bpx-player-ctrl-volume');
       const session = this.listenSession;
       if (session && (session.media !== media || !session.button.isConnected || this.listenLayout?.anchor !== anchor || session.key !== UrlCleaner.getVideoKey())) {
-        this.stopListening(session.media === media);
+        const switchingPart = session.key !== UrlCleaner.getVideoKey();
+        this.stopListening(session.media === media, { preserveSleep: switchingPart && this.listenAutoContinue });
       }
       if (this.listenLayout && (!this.listenLayout.button.isConnected || this.listenLayout.anchor !== anchor)) {
         this.listenLayout.observer.disconnect();
@@ -3494,8 +3497,12 @@
         e.stopPropagation();
         if (this.listenSession) {
           this.listenAutoContinue = false;
+          this.listenFailedKey = '';
+          this.listenAttemptedKey = '';
           this.stopListening(true);
         } else {
+          this.listenFailedKey = '';
+          this.listenAttemptedKey = '';
           this.startListening(player, button, this.getMediaElement());
         }
       };
@@ -3538,21 +3545,24 @@
       this.listenSleepEndAt = 0;
     },
 
-    setListenSleepTimer(minutes, panel) {
-      this.clearListenSleepTimer();
+    startListenSleepTicker(panel, activeMin = 0) {
+      if (this.listenSleepTimer) {
+        clearInterval(this.listenSleepTimer);
+        this.listenSleepTimer = null;
+      }
       const statusEl = panel?.querySelector?.('.bp-listen-sleep-status');
-      const updateButtons = (activeMin) => {
+      const updateButtons = (min) => {
         panel?.querySelectorAll?.('[data-sleep]').forEach((btn) => {
-          btn.classList.toggle('is-active', Number(btn.dataset.sleep) === activeMin);
+          btn.classList.toggle('is-active', activeMin > 0 && Number(btn.dataset.sleep) === min);
         });
       };
-      if (!minutes || minutes <= 0) {
+      if (!this.listenSleepEndAt || this.listenSleepEndAt <= Date.now()) {
+        this.listenSleepEndAt = 0;
         if (statusEl) statusEl.textContent = '';
         updateButtons(0);
         return;
       }
-      this.listenSleepEndAt = Date.now() + minutes * 60 * 1000;
-      updateButtons(minutes);
+      updateButtons(activeMin);
       const tick = () => {
         const rem = Math.max(0, Math.ceil((this.listenSleepEndAt - Date.now()) / 1000));
         if (rem <= 0) {
@@ -3567,6 +3577,16 @@
       };
       tick();
       this.listenSleepTimer = setInterval(tick, 1000);
+    },
+
+    setListenSleepTimer(minutes, panel) {
+      this.clearListenSleepTimer();
+      if (!minutes || minutes <= 0) {
+        this.startListenSleepTicker(panel, 0);
+        return;
+      }
+      this.listenSleepEndAt = Date.now() + minutes * 60 * 1000;
+      this.startListenSleepTicker(panel, minutes);
     },
 
     setupListenMediaSession(audio, media) {
@@ -3608,11 +3628,18 @@
       }
     },
 
-    stopListening(restore) {
+    stopListening(restore, { preserveSleep = false } = {}) {
       const session = this.listenSession;
       if (!session) return;
       this.listenSession = null;
-      this.clearListenSleepTimer();
+      if (preserveSleep && this.listenSleepEndAt > Date.now()) {
+        if (this.listenSleepTimer) {
+          clearInterval(this.listenSleepTimer);
+          this.listenSleepTimer = null;
+        }
+      } else {
+        this.clearListenSleepTimer();
+      }
       this.clearListenMediaSession();
       const { media, button, audio, panel, events, key, active } = session;
       events.abort();
@@ -3642,6 +3669,8 @@
       const current = () => this.listenSession === session && media.isConnected && session.key === UrlCleaner.getVideoKey();
       const fail = () => {
         if (!current()) return;
+        this.listenAutoContinue = false;
+        this.listenFailedKey = session.key;
         this.stopListening(true);
         UIManager.toast('独立音轨不可用，已返回视频', 'warn');
       };
@@ -3682,14 +3711,20 @@
         const urls = [...new Set(track.urls.filter(Boolean))];
         let attempt = 0;
         let timeout;
+        let retryDelayTimer;
         session.position = media.currentTime;
-        const retry = () => {
+        const retry = (withBackoff = false) => {
           if (!current()) return;
           clearTimeout(timeout);
+          clearTimeout(retryDelayTimer);
           if (session.active && audio.readyState > 0) session.position = audio.currentTime;
           if (attempt >= urls.length) return fail();
+          if (withBackoff && attempt > 0) {
+            retryDelayTimer = setTimeout(() => retry(false), 120);
+            return;
+          }
           const index = attempt++;
-          timeout = setTimeout(retry, 15000);
+          timeout = setTimeout(() => retry(false), 15000);
           audio.onloadedmetadata = async () => {
             if (!current() || index !== attempt - 1) return;
             try {
@@ -3700,8 +3735,13 @@
                 session.starting = !media.paused;
                 session.active = true;
                 this.listenAutoContinue = true;
+                this.listenFailedKey = '';
+                this.listenAttemptedKey = session.key;
                 media.pause();
                 (player.querySelector('.bpx-player-video-area') || player).append(panel);
+                if (this.listenSleepEndAt > Date.now()) {
+                  this.startListenSleepTicker(panel, 0);
+                }
                 button.textContent = '看视频';
                 button.setAttribute('aria-pressed', 'true');
                 this.setupListenMediaSession(audio, media);
@@ -3725,6 +3765,7 @@
         };
         events.signal.addEventListener('abort', () => {
           clearTimeout(timeout);
+          clearTimeout(retryDelayTimer);
           audio.onloadedmetadata = null;
         });
         audio.addEventListener('play', () => { session.playing = true; }, options);
@@ -3732,8 +3773,8 @@
         audio.addEventListener('timeupdate', () => {
           if (audio.readyState > 0) session.position = audio.currentTime;
         }, options);
-        audio.addEventListener('error', retry, options);
-        retry();
+        audio.addEventListener('error', () => retry(true), options);
+        retry(false);
       } catch { fail(); }
     },
   };
@@ -3892,10 +3933,14 @@
       this.applyAutoScreenMode();
       this.applyAutoBestQuality();
 
-      // 切分 P / 下一集后自动延续听视频模式
+      // 切分 P / 下一集后自动延续听视频模式（单次失败后停用自动续播，防止无限重试）
       if (this.listenAutoContinue && !this.listenSession && media && this.listenLayout?.button?.isConnected) {
-        const player = this.getPlayerContainer();
-        if (player) this.startListening(player, this.listenLayout.button, media);
+        const curKey = UrlCleaner.getVideoKey();
+        if (this.listenFailedKey !== curKey && this.listenAttemptedKey !== curKey) {
+          this.listenAttemptedKey = curKey;
+          const player = this.getPlayerContainer();
+          if (player) this.startListening(player, this.listenLayout.button, media);
+        }
       }
     },
 
@@ -4607,10 +4652,11 @@
       });
       refresh();
 
-      // 全站只筛选播放器挂载、登录弹窗和顶部提示，不读取整棵新增子树的文本。
+      // 全站只筛选播放器挂载、登录弹窗、顶部提示与增量新增的视频卡片，不读取无关子树文本。
       const login = '.bili-mini-close-icon, .login-tip .close-btn, .unlogin-popover .close';
       let pending = false;
       const notices = new Set([root]);
+      const filterRoots = new Set();
       const flush = () => {
         pending = false;
         for (const node of notices) {
@@ -4620,9 +4666,12 @@
         if (PageEnhancer.autoCloseLoginModal) {
           PageEnhancer.dismissLoginModal();
         }
-        if (Store.getSettings().filterKeywords?.length > 0 && PageEnhancer.isFilterablePage()) {
-          PageEnhancer.applyKeywordFilter(document);
+        if (filterRoots.size > 0 && PageEnhancer.hasActiveKeywords && PageEnhancer.isFilterablePage()) {
+          for (const node of filterRoots) {
+            if (node.isConnected) PageEnhancer.applyKeywordFilter(node);
+          }
         }
+        filterRoots.clear();
       };
       const queue = () => {
         if (!pending) {
@@ -4633,6 +4682,7 @@
       queue();
       new MutationObserver(records => {
         if (player && !player.isConnected) schedule();
+        const shouldFilter = PageEnhancer.hasActiveKeywords && PageEnhancer.isFilterablePage();
         for (const { target, addedNodes } of records) {
           if (!addedNodes.length) continue;
           const inside = player?.contains(target);
@@ -4641,6 +4691,16 @@
             if (!player && contains(node, playerSelector)) schedule();
             if (PageEnhancer.autoCloseLoginModal && contains(node, login)) queue();
             if (inside) continue;
+            if (shouldFilter) {
+              const cardHit = node.nodeType === 1 && contains(node, PageEnhancer.CARD_SELECTOR)
+                ? node
+                : target.closest?.(PageEnhancer.CARD_SELECTOR);
+              if (cardHit) {
+                if (filterRoots.size < 64) filterRoots.add(cardHit);
+                else { filterRoots.clear(); filterRoots.add(root); }
+                queue();
+              }
+            }
             if (node.nodeType === 3 ? node.data.includes('浏览器插件影响') :
                 node.nodeType === 1 && (target === root || target.closest('header, .bili-header') ||
                   node.matches('[class*="notice" i], [class*="warning" i], [class*="tip" i]') ||
@@ -5272,10 +5332,19 @@
       });
     },
 
+    parseContentRange(headersStr) {
+      if (!headersStr || typeof headersStr !== 'string') return null;
+      const m = headersStr.match(/content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+|\*)/i);
+      if (!m) return null;
+      const start = Number(m[1]);
+      const end = Number(m[2]);
+      const total = m[3] === '*' ? 0 : Number(m[3]);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
+      return { start, end, total: Number.isFinite(total) ? total : 0 };
+    },
+
     parseContentRangeTotal(headersStr) {
-      if (!headersStr || typeof headersStr !== 'string') return 0;
-      const m = headersStr.match(/content-range:\s*bytes\s+\d+-\d+\/(\d+)/i);
-      return m ? Number(m[1]) || 0 : 0;
+      return this.parseContentRange(headersStr)?.total || 0;
     },
 
     requestRangeSlice(url, start, end, onProgress, signal = null) {
@@ -5324,10 +5393,19 @@
       if (signal?.aborted) throw new Error('__ABORTED__');
       const startTs = Date.now();
       const probe = await this.requestRangeSlice(url, 0, 0, null, signal);
-      const total = this.parseContentRangeTotal(probe.responseHeaders);
+      const probeRange = this.parseContentRange(probe.responseHeaders);
+      const total = probeRange?.total || 0;
 
-      // 服务器不支持 206 分块或体积小于单块阈值时，无缝回退为整文件下载
-      if (probe.status !== 206 || !probe.response || probe.response.byteLength < 1 || total <= chunkSize) {
+      // 服务器不支持 206 分块、返回范围异常或体积小于单块阈值时，无缝回退为整文件下载
+      if (
+        probe.status !== 206 ||
+        !probeRange ||
+        probeRange.start !== 0 ||
+        probeRange.end !== 0 ||
+        !probe.response ||
+        probe.response.byteLength !== 1 ||
+        total <= chunkSize
+      ) {
         if (probe.status === 200 && probe.response && probe.response.byteLength > 0 && (total === 0 || probe.response.byteLength === total)) {
           return probe.response;
         }
@@ -5359,11 +5437,20 @@
               },
               signal
             );
-            if (res.status === 200 && res.response && res.response.byteLength === total) {
+            if (res.status === 200 && res.response && res.response.byteLength === total && new Uint8Array(res.response)[0] === out[0]) {
               return res.response;
             }
-            if (res.status !== 206 || !res.response || res.response.byteLength !== expectedLen) {
-              throw new Error(`分块返回异常状态 ${res.status}`);
+            const chunkRange = this.parseContentRange(res.responseHeaders);
+            if (
+              res.status !== 206 ||
+              !res.response ||
+              res.response.byteLength !== expectedLen ||
+              !chunkRange ||
+              chunkRange.start !== offset ||
+              chunkRange.end !== end ||
+              (chunkRange.total !== 0 && chunkRange.total !== total)
+            ) {
+              throw new Error(`分块范围校验失败 (${offset}-${end}/${total}，实际状态 ${res.status})`);
             }
             fetched = res.response;
             break;
@@ -5433,13 +5520,27 @@
       }
     },
 
-    async saveChunksToDisk(chunks, filename, mime, fileHandle = null) {
+    async saveChunksToDisk(chunks, filename, mime, fileHandle = null, signal = null) {
+      if (signal?.aborted) throw new Error('__ABORTED__');
       if (fileHandle && typeof fileHandle.createWritable === 'function') {
         const writable = await fileHandle.createWritable();
+        const MAX_SLICE = 4 * 1024 * 1024;
         try {
           for (const chunk of chunks) {
-            await writable.write(chunk);
+            if (signal?.aborted) throw new Error('__ABORTED__');
+            const view = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+            if (view.byteLength <= MAX_SLICE) {
+              await writable.write(view);
+              if (signal?.aborted) throw new Error('__ABORTED__');
+            } else {
+              for (let pos = 0; pos < view.byteLength; pos += MAX_SLICE) {
+                if (signal?.aborted) throw new Error('__ABORTED__');
+                await writable.write(view.subarray(pos, Math.min(view.byteLength, pos + MAX_SLICE)));
+                if (signal?.aborted) throw new Error('__ABORTED__');
+              }
+            }
           }
+          if (signal?.aborted) throw new Error('__ABORTED__');
           await writable.close();
         } catch (err) {
           try { await writable.abort?.(); } catch {}
@@ -5447,6 +5548,7 @@
         }
         return 'stream';
       }
+      if (signal?.aborted) throw new Error('__ABORTED__');
       this.saveBlob(new Blob(chunks, { type: mime }), filename);
       return 'blob';
     },
@@ -5555,7 +5657,11 @@
         if (signal.aborted) throw new Error('__ABORTED__');
 
         // 优先流式直写磁盘；否则用分片视图数组构造 Blob 避免二次拷贝
-        const saveMode = await this.saveChunksToDisk(chunks, filename, 'video/mp4', fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        const saveMode = await this.saveChunksToDisk(chunks, filename, 'video/mp4', fileHandle, signal);
         videoBuf = null;
         audioBuf = null;
 
@@ -5589,7 +5695,11 @@
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
         }, signal, { estimatedBytes: audio.estimatedBytes || 0 });
-        await this.saveChunksToDisk([new Uint8Array(buf)], filename, mime, fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, mime, fileHandle, signal);
         UIManager.toast(`🎵 纯音频已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -5615,7 +5725,11 @@
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
         }, signal, { estimatedBytes: video.estimatedBytes || 0 });
-        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle, signal);
         UIManager.toast(`🎞️ 纯视频轨已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -5641,7 +5755,11 @@
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
         }, signal, { estimatedBytes: mp4.size || 0 });
-        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle);
+        if (fileHandle) {
+          this.task.stage = '正在写入磁盘...';
+          this.emitChange();
+        }
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle, signal);
         UIManager.toast(`⚡ 官方 MP4 已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -5768,10 +5886,13 @@
   // ============================================================================
   const PageEnhancer = {
     styleEl: null,
+    CARD_SELECTOR: '.bili-video-card, .feed-card, .bili-feed-card, .video-list-item',
+    hasActiveKeywords: false,
 
     apply() {
       const s = Store.getSettings();
       this.autoCloseLoginModal = s.autoCloseLoginModal;
+      this.hasActiveKeywords = this.normalizeKeywords(s.filterKeywords).length > 0;
       const rules = [`
         button.bp-listen {
           display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
@@ -5811,7 +5932,7 @@
           ${grid} > :is(.feed-card,.bili-video-card,.floor-single-card) {
             margin-top: 0 !important;
           }
-          ${grid} > .feed-card${excludeAds} {
+          ${grid} > .feed-card${excludeAds}:not([data-bp-kw-hidden="1"]):not(:has([data-bp-kw-hidden="1"])) {
             display: block !important;
           }
         `);
@@ -5864,7 +5985,13 @@
         `);
       }
 
-      rules.push('[data-bp-kw-hidden="1"] { display: none !important; }');
+      rules.push(`
+        [data-bp-kw-hidden="1"],
+        .recommended-container_floor-aside > .container > .feed-card[data-bp-kw-hidden="1"],
+        .recommended-container_floor-aside > .container > .feed-card:has([data-bp-kw-hidden="1"]) {
+          display: none !important;
+        }
+      `);
 
       if (!this.styleEl) {
         this.styleEl = document.createElement('style');
@@ -5944,21 +6071,28 @@
       if (!root || typeof root.querySelectorAll !== 'function') return { hidden: 0 };
       const s = Store.getSettings();
       const keywords = this.normalizeKeywords(s.filterKeywords);
-      const cardSelector = '.bili-video-card, .feed-card, .bili-feed-card, .video-list-item';
+      this.hasActiveKeywords = keywords.length > 0;
+      const cardSelector = this.CARD_SELECTOR;
 
       if (keywords.length === 0 || (!force && !this.isFilterablePage())) {
+        if (typeof root.getAttribute === 'function' && root.getAttribute('data-bp-kw-hidden') === '1') {
+          root.removeAttribute('data-bp-kw-hidden');
+        }
         root.querySelectorAll('[data-bp-kw-hidden="1"]').forEach((el) => {
           el.removeAttribute('data-bp-kw-hidden');
         });
         return { hidden: 0 };
       }
 
-      const nodes = Array.from(root.querySelectorAll(cardSelector));
+      const cardSet = new Set(Array.from(root.querySelectorAll(cardSelector)));
       if (typeof root.matches === 'function' && root.matches(cardSelector)) {
-        nodes.unshift(root);
+        cardSet.add(root);
+      } else if (typeof root.closest === 'function') {
+        const parentCard = root.closest(cardSelector);
+        if (parentCard) cardSet.add(parentCard);
       }
       let hidden = 0;
-      for (const card of nodes) {
+      for (const card of cardSet) {
         const authorEl = card.querySelector?.('.bili-video-card__info--author, .up-name, .author');
         const author = authorEl?.textContent || '';
         const hit = this.matchFilterKeyword(card.textContent || '', keywords, author);
