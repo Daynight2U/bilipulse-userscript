@@ -33,6 +33,9 @@ const sandbox = {
   Error,
   RegExp,
   JSON,
+  Promise,
+  AbortController,
+  setTimeout,
   parseFloat,
   parseInt,
   isFinite,
@@ -450,7 +453,29 @@ const xssCss = ThemePack.buildCss({
   glassWallpaperUrl: 'javascript:alert(1)',
 });
 assert.ok(!xssCss.includes('javascript:'), 'ThemePack must reject javascript: wallpaper URLs');
-console.log('  [PASS] ThemePack (5 presets, dark tokens, fullscreen safety, URL sanitization)');
+
+// 性能分级 / 夜间自动极夜 / 按站点禁用校验
+const minCss = ThemePack.buildCss({ ...DEFAULT_SETTINGS, glassEnabled: true, glassPreset: 'sakura', glassPerfTier: 'minimal' });
+assert.ok(minCss.length > 0, 'minimal tier should still render rounded theme');
+assert.ok(!/backdrop-filter\s*:/i.test(minCss), 'minimal tier must strip all backdrop-filter declarations');
+const balCss = ThemePack.buildCss({ ...DEFAULT_SETTINGS, glassEnabled: true, glassPreset: 'sakura', glassPerfTier: 'balanced', glassBlur: 28 });
+assert.ok(balCss.includes('--bp-glass-blur: 10px;'), 'balanced tier should cap blur at 10px');
+const nightCss = ThemePack.buildCss(
+  { ...DEFAULT_SETTINGS, glassEnabled: true, glassPreset: 'sakura', glassAutoNight: true },
+  { now: new Date('2026-12-27T23:30:00') }
+);
+assert.ok(nightCss.includes('(midnight /'), 'auto-night should switch to midnight at 23:30');
+const dayCss = ThemePack.buildCss(
+  { ...DEFAULT_SETTINGS, glassEnabled: true, glassPreset: 'sakura', glassAutoNight: true },
+  { now: new Date('2026-12-27T14:00:00') }
+);
+assert.ok(dayCss.includes('(sakura /'), 'auto-night should keep sakura at 14:00');
+const disabledHostCss = ThemePack.buildCss(
+  { ...DEFAULT_SETTINGS, glassEnabled: true, glassDisabledHosts: ['live.bilibili.com'] },
+  { hostname: 'live.bilibili.com' }
+);
+assert.equal(disabledHostCss, '', 'per-site disable must suppress CSS on matching host');
+console.log('  [PASS] ThemePack (5 presets, perf tiers, auto-night, per-host disable, URL sanitization)');
 
 // ============================================================================
 // 真实 FFmpeg + FFprobe 端到端二进制验证：纯 JS fMP4 音视频无损合并器
@@ -518,8 +543,23 @@ try {
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
   );
   assert.equal(decodeStderr.trim(), '', 'FFmpeg 全帧解码校验应无任何报错');
+
+  // 3) 验证异步零拷贝分片 muxAsync 产出与同步 mux 完全逐字节一致，且支持 AbortController 取消
+  const progressEvents = [];
+  const asyncRes = await Fmp4Muxer.muxAsync(vBuf, aBuf, {
+    onProgress: (p) => progressEvents.push(p),
+  });
+  const asyncConcat = Buffer.concat(asyncRes.chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+  assert.equal(asyncRes.totalBytes, merged.byteLength, 'muxAsync totalBytes must match sync mux');
+  assert.ok(asyncConcat.equals(Buffer.from(merged)), 'muxAsync output bytes must match sync mux identically');
+  assert.equal(progressEvents.at(-1), 100, 'muxAsync should reach 100% progress');
+
+  const abortedCtl = new AbortController();
+  abortedCtl.abort();
+  await assert.rejects(() => Fmp4Muxer.muxAsync(vBuf, aBuf, { signal: abortedCtl.signal }), /__ABORTED__/);
+
   console.log(
-    `  [PASS] Fmp4Muxer REAL binary muxing (${vStream.codec_name} ${vStream.width}x${vStream.height} + ${aStream.codec_name} ${aStream.sample_rate}Hz, duration=${Number(probe.format.duration).toFixed(2)}s, 0 decode errors)`
+    `  [PASS] Fmp4Muxer REAL binary muxing + async zero-copy & abort (${vStream.codec_name} ${vStream.width}x${vStream.height} + ${aStream.codec_name} ${aStream.sample_rate}Hz, duration=${Number(probe.format.duration).toFixed(2)}s, 0 decode errors)`
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

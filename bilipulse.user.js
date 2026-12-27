@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.3.1
+// @version      1.4.0
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
 // @author       Daynight2U
@@ -68,7 +68,9 @@
     ACTIVE_UID: 'bp_active_uid_v1',
     SETTINGS: 'bp_settings_v1',
     VIDEO_SPEEDS: 'bp_video_speeds_v1',
+    UPLOADER_SPEEDS: 'bp_uploader_speeds_v1',
     BOOKMARKS: 'bp_bookmarks_v1',
+    DISCOVERY_PREFS: 'bp_discovery_prefs_v1',
     SWITCH_EVENT: 'bp_switch_event_v1',
     SESSION_CHANGE: 'bp_session_change_v1',
     UI_POS: 'bp_ui_pos_v1',
@@ -105,6 +107,8 @@
 
     // 播放器 & 页面增强
     autoScreenMode: 'none', // 'none' | 'wide' | 'web'
+    autoBestQuality: false, // 打开视频自动选择当前账号可用的最高画质
+    wheelVolume: true, // 鼠标悬停播放器滚轮直接调节音量
     hideHomeAds: true,
     hideHomeCarousel: true,
     hideRightPromo: true,
@@ -117,6 +121,9 @@
     // 圆角毛玻璃美化包设置
     glassEnabled: true,
     glassPreset: 'midnight', // 'sakura' | 'midnight' | 'glacier' | 'sunset' | 'custom'
+    glassPerfTier: 'rich', // 'minimal' (极简无模糊) | 'balanced' (均衡轻模糊) | 'rich' (精致完整)
+    glassAutoNight: false, // 22:00~07:00 夜间自动切极夜主题
+    glassDisabledHosts: [], // 单独禁用美化的 B 站子域列表，如 ['live.bilibili.com']
     glassDarkTone: false, // 自定义壁纸模式下选用深色或亮色毛玻璃卡片
     glassRadius: 14, // 全局圆角 (8 ~ 24 px)
     glassBlur: 20, // 毛玻璃模糊度 (4 ~ 32 px)
@@ -1169,9 +1176,10 @@
         if (topBoxes[i].type === 'moof' && i + 1 < topBoxes.length && topBoxes[i + 1].type === 'mdat') {
           const moofBox = topBoxes[i];
           const mdatBox = topBoxes[i + 1];
+          // mdat 只读不改，使用 subarray 零拷贝视图，大幅降低大视频合并峰值内存。
           fragments.push({
             moof: u8.slice(moofBox.start, moofBox.end),
-            mdat: u8.slice(mdatBox.start, mdatBox.end),
+            mdat: u8.subarray(mdatBox.start, mdatBox.end),
           });
           i++;
         }
@@ -1225,7 +1233,11 @@
       return { moof: copy, mfhdSeqOff, baseDataOffsetPos, timeSec };
     }
 
-    function mux(videoBuf, audioBuf) {
+    function checkAbort(signal) {
+      if (signal?.aborted) throw new Error('__ABORTED__');
+    }
+
+    function buildHeaderAndFrags(videoBuf, audioBuf) {
       const v = parseStreamParts(videoBuf);
       const a = parseStreamParts(audioBuf);
 
@@ -1237,6 +1249,13 @@
       const aTrex = extractPatchedTrex(a.mvexBytes, 2);
       const mergedMvex = wrapBox('mvex', [vTrex, aTrex]);
       const mergedMoov = wrapBox('moov', [mergedMvhd, vTrak, aTrak, mergedMvex]);
+      return { v, a, ftyp, mergedMoov };
+    }
+
+    function muxToChunks(videoBuf, audioBuf, signal = null) {
+      checkAbort(signal);
+      const { v, a, ftyp, mergedMoov } = buildHeaderAndFrags(videoBuf, audioBuf);
+      checkAbort(signal);
 
       const allFrags = [];
       v.fragments.forEach((f, idx) => {
@@ -1259,6 +1278,7 @@
       let cursor = ftyp.length + mergedMoov.length;
       let seq = 1;
       for (const frag of allFrags) {
+        if ((seq & 63) === 0) checkAbort(signal);
         if (frag.mfhdSeqOff >= 0) {
           writeU32(frag.moof, frag.mfhdSeqOff, seq++);
         }
@@ -1269,10 +1289,77 @@
         cursor += frag.moof.length + frag.mdat.length;
       }
 
+      return { chunks, totalBytes: cursor };
+    }
+
+    async function muxAsync(videoBuf, audioBuf, { signal = null, onProgress = null } = {}) {
+      const yieldFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
+      checkAbort(signal);
+      const { v, a, ftyp, mergedMoov } = buildHeaderAndFrags(videoBuf, audioBuf);
+      await yieldFrame();
+      checkAbort(signal);
+
+      const totalCount = v.fragments.length + a.fragments.length;
+      const allFrags = [];
+      let done = 0;
+
+      for (let idx = 0; idx < v.fragments.length; idx++) {
+        if ((idx & 63) === 0) {
+          checkAbort(signal);
+          if (idx > 0) await yieldFrame();
+        }
+        const f = v.fragments[idx];
+        allFrags.push({ ...inspectAndPatchMoof(f.moof, 1, v.timescale, idx), mdat: f.mdat, trackOrder: 0, origIdx: idx });
+        done++;
+        if (onProgress && (done & 63) === 0) onProgress(Math.round((done / totalCount) * 60));
+      }
+      for (let idx = 0; idx < a.fragments.length; idx++) {
+        if ((idx & 63) === 0) {
+          checkAbort(signal);
+          if (idx > 0) await yieldFrame();
+        }
+        const f = a.fragments[idx];
+        allFrags.push({ ...inspectAndPatchMoof(f.moof, 2, a.timescale, idx), mdat: f.mdat, trackOrder: 1, origIdx: idx });
+        done++;
+        if (onProgress && (done & 63) === 0) onProgress(Math.round((done / totalCount) * 60));
+      }
+
+      checkAbort(signal);
+      allFrags.sort((x, y) => {
+        if (Math.abs(x.timeSec - y.timeSec) > 0.0001) return x.timeSec - y.timeSec;
+        if (x.trackOrder !== y.trackOrder) return x.trackOrder - y.trackOrder;
+        return x.origIdx - y.origIdx;
+      });
+
+      const chunks = [ftyp, mergedMoov];
+      let cursor = ftyp.length + mergedMoov.length;
+      let seq = 1;
+      for (let i = 0; i < allFrags.length; i++) {
+        if ((i & 127) === 0) {
+          checkAbort(signal);
+          if (i > 0) {
+            onProgress?.(60 + Math.round((i / allFrags.length) * 40));
+            await yieldFrame();
+          }
+        }
+        const frag = allFrags[i];
+        if (frag.mfhdSeqOff >= 0) writeU32(frag.moof, frag.mfhdSeqOff, seq++);
+        if (frag.baseDataOffsetPos >= 0) writeU64FromNumber(frag.moof, frag.baseDataOffsetPos, cursor);
+        chunks.push(frag.moof, frag.mdat);
+        cursor += frag.moof.length + frag.mdat.length;
+      }
+
+      checkAbort(signal);
+      onProgress?.(100);
+      return { chunks, totalBytes: cursor };
+    }
+
+    function mux(videoBuf, audioBuf) {
+      const { chunks } = muxToChunks(videoBuf, audioBuf);
       return concatBytes(chunks);
     }
 
-    return { mux, parseBoxes };
+    return { mux, muxToChunks, muxAsync, parseBoxes };
   })();
 
   // ============================================================================
@@ -1370,22 +1457,41 @@
     styleEl: null,
     bgEl: null,
 
-    isDarkActive(s) {
-      if (s.glassPreset === 'custom') return Boolean(s.glassDarkTone);
-      return Boolean((GLASS_PRESETS[s.glassPreset] || GLASS_PRESETS[DEFAULT_SETTINGS.glassPreset]).dark);
+    getEffectivePreset(s, now = new Date()) {
+      if (s?.glassAutoNight) {
+        const h = now.getHours();
+        if (h >= 22 || h < 7) return 'midnight';
+      }
+      return s?.glassPreset || DEFAULT_SETTINGS.glassPreset;
     },
 
-    buildCss(s) {
+    isDisabledOnHost(s, hostname = typeof location !== 'undefined' ? location.hostname : '') {
+      if (!hostname || !Array.isArray(s?.glassDisabledHosts)) return false;
+      return s.glassDisabledHosts.includes(hostname);
+    },
+
+    isDarkActive(s, now = new Date()) {
+      const effective = this.getEffectivePreset(s, now);
+      if (effective === 'custom') return Boolean(s.glassDarkTone);
+      return Boolean((GLASS_PRESETS[effective] || GLASS_PRESETS[DEFAULT_SETTINGS.glassPreset]).dark);
+    },
+
+    buildCss(s, options = {}) {
       if (!s || !s.glassEnabled) return '';
-      const preset = GLASS_PRESETS[s.glassPreset] || GLASS_PRESETS[DEFAULT_SETTINGS.glassPreset];
-      const isDark = this.isDarkActive(s);
+      if (this.isDisabledOnHost(s, options.hostname)) return '';
+      const effectivePresetId = this.getEffectivePreset(s, options.now);
+      const preset = GLASS_PRESETS[effectivePresetId] || GLASS_PRESETS[DEFAULT_SETTINGS.glassPreset];
+      const isDark = this.isDarkActive(s, options.now);
+      const perfTier = s.glassPerfTier === 'minimal' || s.glassPerfTier === 'balanced' ? s.glassPerfTier : 'rich';
       const radius = Math.max(8, Math.min(24, Number(s.glassRadius) || 14));
       const smRadius = Math.max(6, Math.round(radius * 0.72));
-      const blur = Math.max(4, Math.min(32, Number(s.glassBlur) || 20));
-      const op = Math.max(35, Math.min(92, Number(s.glassOpacity) || 76)) / 100;
-      const opNav = Math.min(0.86, Math.max(0.62, op - 0.04));
-      const opStrong = Math.min(0.92, op + 0.10);
-      const opPopup = Math.min(0.96, Math.max(0.88, op + 0.16));
+      const rawBlur = Math.max(4, Math.min(32, Number(s.glassBlur) || 20));
+      const blur = perfTier === 'minimal' ? 0 : perfTier === 'balanced' ? Math.min(10, rawBlur) : rawBlur;
+      const baseOp = Math.max(35, Math.min(92, Number(s.glassOpacity) || 76)) / 100;
+      const op = perfTier === 'minimal' ? Math.min(0.96, Math.max(0.88, baseOp + 0.14)) : baseOp;
+      const opNav = Math.min(0.94, Math.max(0.62, op - (perfTier === 'minimal' ? 0 : 0.04)));
+      const opStrong = Math.min(0.97, op + 0.10);
+      const opPopup = Math.min(0.98, Math.max(0.90, op + 0.16));
       const opSoft = Math.max(0.28, op - 0.16);
       const wallUrl = sanitizeCssUrl(s.glassWallpaperUrl);
       const dim = Number(s.glassWallpaperDim ?? DEFAULT_SETTINGS.glassWallpaperDim);
@@ -1418,7 +1524,7 @@
         : '0 4px 18px -2px rgba(15, 23, 42, 0.055), 0 1px 3px rgba(15, 23, 42, 0.03)';
 
       const bgLayerRule =
-        s.glassPreset === 'custom' && wallUrl
+        effectivePresetId === 'custom' && wallUrl
           ? `
             background-color: ${isDark ? '#0b0e17' : '#f4f6fa'};
             background-image:
@@ -1497,7 +1603,7 @@
           }
         `;
 
-      const hoverLiftCss = s.glassHoverLift
+      const hoverLiftCss = s.glassHoverLift && perfTier === 'rich'
         ? `
           .bili-video-card,
           .video-page-card-small,
@@ -1527,8 +1633,8 @@
           }
         `;
 
-      return `
-        /* === BiliPulse 圆角毛玻璃美化包 v1.2 (${preset.id}) === */
+      const rawCss = `
+        /* === BiliPulse 圆角毛玻璃美化包 v1.4 (${preset.id} / ${perfTier}) === */
         :root {
           --bp-glass-r: ${radius}px;
           --bp-glass-r-sm: ${smRadius}px;
@@ -2003,11 +2109,16 @@
 
         ${hoverLiftCss}
       `;
+      return perfTier === 'minimal' ? this.stripBackdrop(rawCss) : rawCss;
+    },
+
+    stripBackdrop(css) {
+      return css.replace(/^\s*(?:-webkit-)?backdrop-filter\s*:[^;]+;\s*$/gim, '');
     },
 
     apply() {
       const s = Store.getSettings();
-      if (!s.glassEnabled) {
+      if (!s.glassEnabled || this.isDisabledOnHost(s)) {
         if (this.styleEl) this.styleEl.textContent = '';
         if (this.bgEl) this.bgEl.remove(), (this.bgEl = null);
         UIManager.syncPanelTheme?.();
@@ -2041,12 +2152,21 @@
       merged.currentSpeed = SpeedUtils.clamp(merged.currentSpeed);
       merged.lastCustomSpeed = SpeedUtils.clamp(merged.lastCustomSpeed);
       merged.sprintSpeed = SpeedUtils.clamp(merged.sprintSpeed);
+      merged.glassDisabledHosts = Array.isArray(merged.glassDisabledHosts)
+        ? [...new Set(merged.glassDisabledHosts.map((h) => String(h || '').trim()).filter(Boolean))]
+        : [];
+      if (!['minimal', 'balanced', 'rich'].includes(merged.glassPerfTier)) {
+        merged.glassPerfTier = DEFAULT_SETTINGS.glassPerfTier;
+      }
       return merged;
     },
 
     saveSettings(patch) {
       const next = Object.assign(this.getSettings(), patch);
       next.speedPresets = SpeedUtils.normalizePresets(next.speedPresets);
+      next.glassDisabledHosts = Array.isArray(next.glassDisabledHosts)
+        ? [...new Set(next.glassDisabledHosts.map((h) => String(h || '').trim()).filter(Boolean))]
+        : [];
       GM_setValue(STORAGE_KEYS.SETTINGS, next);
       return next;
     },
@@ -2082,6 +2202,112 @@
         delete map[keys[0]];
       }
       GM_setValue(STORAGE_KEYS.VIDEO_SPEEDS, map);
+    },
+
+    getUploaderSpeed(mid) {
+      if (!mid) return null;
+      const map = GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {});
+      return map && typeof map[String(mid)] === 'number' ? SpeedUtils.clamp(map[String(mid)]) : null;
+    },
+
+    setUploaderSpeed(mid, speed) {
+      if (!mid) return;
+      const key = String(mid);
+      const map = GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {};
+      delete map[key];
+      map[key] = SpeedUtils.clamp(speed);
+      const keys = Object.keys(map);
+      if (keys.length > 300) {
+        delete map[keys[0]];
+      }
+      GM_setValue(STORAGE_KEYS.UPLOADER_SPEEDS, map);
+    },
+
+    getDiscoveryPrefs() {
+      const saved = GM_getValue(STORAGE_KEYS.DISCOVERY_PREFS, null);
+      return {
+        customTopics: Array.isArray(saved?.customTopics) ? saved.customTopics : [],
+        likedCategories: Array.isArray(saved?.likedCategories) ? saved.likedCategories : [],
+        dislikedCategories: Array.isArray(saved?.dislikedCategories) ? saved.dislikedCategories : [],
+        recentTopics: Array.isArray(saved?.recentTopics) ? saved.recentTopics : [],
+      };
+    },
+
+    saveDiscoveryPrefs(prefs) {
+      GM_setValue(STORAGE_KEYS.DISCOVERY_PREFS, prefs);
+    },
+
+    // 导出非敏感配置（绝不包含账号 Cookie / SESSDATA）
+    exportAllConfig() {
+      return {
+        app: APP_NAME,
+        version: '1.4.0',
+        exportedAt: new Date().toISOString(),
+        settings: this.getSettings(),
+        videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
+        uploaderSpeeds: GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {},
+        bookmarks: GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {},
+        discoveryPrefs: this.getDiscoveryPrefs(),
+      };
+    },
+
+    importAllConfig(jsonText) {
+      let data = null;
+      try {
+        data = typeof jsonText === 'string' ? JSON.parse(jsonText) : jsonText;
+      } catch (err) {
+        return { ok: false, error: `JSON 解析失败：${err.message}` };
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return { ok: false, error: '配置格式无效，必须为 JSON 对象' };
+      }
+      const imported = [];
+      if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+        const safePatch = {};
+        for (const k of Object.keys(DEFAULT_SETTINGS)) {
+          if (k in data.settings) safePatch[k] = data.settings[k];
+        }
+        this.saveSettings(safePatch);
+        imported.push('偏好设置');
+      }
+      if (data.videoSpeeds && typeof data.videoSpeeds === 'object' && !Array.isArray(data.videoSpeeds)) {
+        const merged = { ...(GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {}) };
+        for (const [k, v] of Object.entries(data.videoSpeeds)) {
+          if (Number.isFinite(Number(v))) merged[k] = SpeedUtils.clamp(v);
+        }
+        GM_setValue(STORAGE_KEYS.VIDEO_SPEEDS, merged);
+        imported.push('视频倍速');
+      }
+      if (data.uploaderSpeeds && typeof data.uploaderSpeeds === 'object' && !Array.isArray(data.uploaderSpeeds)) {
+        const merged = { ...(GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {}) };
+        for (const [k, v] of Object.entries(data.uploaderSpeeds)) {
+          if (Number.isFinite(Number(v))) merged[k] = SpeedUtils.clamp(v);
+        }
+        GM_setValue(STORAGE_KEYS.UPLOADER_SPEEDS, merged);
+        imported.push('UP主倍速');
+      }
+      if (data.bookmarks && typeof data.bookmarks === 'object' && !Array.isArray(data.bookmarks)) {
+        const merged = { ...(GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {}) };
+        for (const [k, list] of Object.entries(data.bookmarks)) {
+          if (Array.isArray(list)) merged[k] = list;
+        }
+        GM_setValue(STORAGE_KEYS.BOOKMARKS, merged);
+        imported.push('时间书签');
+      }
+      if (data.discoveryPrefs && typeof data.discoveryPrefs === 'object' && !Array.isArray(data.discoveryPrefs)) {
+        const d = data.discoveryPrefs;
+        this.saveDiscoveryPrefs({
+          customTopics: Array.isArray(d.customTopics) ? d.customTopics : [],
+          likedCategories: Array.isArray(d.likedCategories) ? d.likedCategories : [],
+          dislikedCategories: Array.isArray(d.dislikedCategories) ? d.dislikedCategories : [],
+          recentTopics: Array.isArray(d.recentTopics) ? d.recentTopics : [],
+        });
+        imported.push('探索偏好');
+      }
+      if (imported.length === 0) {
+        return { ok: false, error: '未识别到可导入的配置字段（注意：此处不支持导入账号 Cookie）' };
+      }
+      return { ok: true, summary: imported.join('、') };
     },
 
     getBookmarks(videoKey) {
@@ -2953,6 +3179,10 @@
     boundMedia: null,
     lastUrl: '',
     autoScreenDoneForUrl: '',
+    autoQualityDoneForUrl: '',
+    listenAutoContinue: false,
+    listenSleepTimer: null,
+    listenSleepEndAt: 0,
     onSpeedChange: null,
     onVideoContextChange: null,
 
@@ -2965,6 +3195,7 @@
 
       this.hookHistoryNavigation();
       this.installHotkeys();
+      this.installWheelVolume();
       this.startObserver();
       this.tryRestoreResumeState();
     },
@@ -2999,12 +3230,33 @@
       );
     },
 
+    getUploaderInfo() {
+      try {
+        const st = window.__INITIAL_STATE__;
+        const mid = st?.videoData?.owner?.mid || st?.upData?.mid || '';
+        const name = st?.videoData?.owner?.name || st?.upData?.name || '';
+        if (mid) return { mid: String(mid), name: String(name || '') };
+        const link = document.querySelector('.up-info-container .up-name, .up-name[href*="space.bilibili.com/"]');
+        const href = link?.getAttribute('href') || '';
+        const m = href.match(/space\.bilibili\.com\/(\d+)/);
+        if (m) return { mid: m[1], name: (link?.textContent || '').trim() };
+      } catch {
+        // ignore
+      }
+      return { mid: '', name: '' };
+    },
+
     getTargetInitialSpeed() {
       const settings = Store.getSettings();
       if (settings.speedRememberMode === 'per_video') {
         const key = UrlCleaner.getVideoKey();
         const saved = Store.getVideoSpeed(key);
         return saved !== null ? saved : 1.0;
+      }
+      if (settings.speedRememberMode === 'per_uploader') {
+        const { mid } = this.getUploaderInfo();
+        const saved = Store.getUploaderSpeed(mid);
+        return saved !== null ? saved : SpeedUtils.clamp(settings.currentSpeed);
       }
       if (settings.speedRememberMode === 'global') {
         return SpeedUtils.clamp(settings.currentSpeed);
@@ -3035,8 +3287,12 @@
       button.setAttribute('aria-pressed', 'false');
       button.onclick = e => {
         e.stopPropagation();
-        if (this.listenSession) this.stopListening(true);
-        else this.startListening(player, button, this.getMediaElement());
+        if (this.listenSession) {
+          this.listenAutoContinue = false;
+          this.stopListening(true);
+        } else {
+          this.startListening(player, button, this.getMediaElement());
+        }
       };
       anchor.before(button);
       // 倍速文字可能在控件内偏上，按实际文本中心对齐，适应全屏和宽屏。
@@ -3069,10 +3325,90 @@
       this.listenLayout = { button, anchor, observer };
     },
 
+    clearListenSleepTimer() {
+      if (this.listenSleepTimer) {
+        clearInterval(this.listenSleepTimer);
+        this.listenSleepTimer = null;
+      }
+      this.listenSleepEndAt = 0;
+    },
+
+    setListenSleepTimer(minutes, panel) {
+      this.clearListenSleepTimer();
+      const statusEl = panel?.querySelector?.('.bp-listen-sleep-status');
+      const updateButtons = (activeMin) => {
+        panel?.querySelectorAll?.('[data-sleep]').forEach((btn) => {
+          btn.classList.toggle('is-active', Number(btn.dataset.sleep) === activeMin);
+        });
+      };
+      if (!minutes || minutes <= 0) {
+        if (statusEl) statusEl.textContent = '';
+        updateButtons(0);
+        return;
+      }
+      this.listenSleepEndAt = Date.now() + minutes * 60 * 1000;
+      updateButtons(minutes);
+      const tick = () => {
+        const rem = Math.max(0, Math.ceil((this.listenSleepEndAt - Date.now()) / 1000));
+        if (rem <= 0) {
+          this.clearListenSleepTimer();
+          if (statusEl) statusEl.textContent = '⏰ 定时已到，已暂停播放';
+          updateButtons(0);
+          this.listenSession?.audio?.pause();
+          UIManager.toast('⏰ 听视频睡眠定时已到，已自动暂停', 'info');
+          return;
+        }
+        if (statusEl) statusEl.textContent = `⏰ ${formatTime(rem)} 后暂停`;
+      };
+      tick();
+      this.listenSleepTimer = setInterval(tick, 1000);
+    },
+
+    setupListenMediaSession(audio, media) {
+      const ms = globalThis.navigator?.mediaSession;
+      if (!ms) return;
+      try {
+        if (typeof globalThis.MediaMetadata === 'function') {
+          const title = (document.querySelector('h1.video-title, .video-title')?.textContent || document.title).trim();
+          const { name } = this.getUploaderInfo();
+          const cover = this.getCoverUrl();
+          ms.metadata = new globalThis.MediaMetadata({
+            title,
+            artist: name || 'Bilibili',
+            album: 'BiliPulse 听视频',
+            artwork: cover ? [{ src: cover }] : [],
+          });
+        }
+        ms.setActionHandler('play', () => audio.play?.().catch(() => {}));
+        ms.setActionHandler('pause', () => audio.pause?.());
+        ms.setActionHandler('seekbackward', (d) => {
+          audio.currentTime = Math.max(0, audio.currentTime - (d?.seekOffset || 10));
+        });
+        ms.setActionHandler('seekforward', (d) => {
+          audio.currentTime = Math.min(audio.duration || media?.duration || Infinity, audio.currentTime + (d?.seekOffset || 10));
+        });
+        ms.setActionHandler('seekto', (d) => {
+          if (typeof d?.seekTime === 'number') audio.currentTime = d.seekTime;
+        });
+      } catch {
+        // ignore unsupported mediaSession actions
+      }
+    },
+
+    clearListenMediaSession() {
+      const ms = globalThis.navigator?.mediaSession;
+      if (!ms) return;
+      for (const action of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) {
+        try { ms.setActionHandler(action, null); } catch {}
+      }
+    },
+
     stopListening(restore) {
       const session = this.listenSession;
       if (!session) return;
       this.listenSession = null;
+      this.clearListenSleepTimer();
+      this.clearListenMediaSession();
       const { media, button, audio, panel, events, key, active } = session;
       events.abort();
       button.textContent = '听视频';
@@ -3110,9 +3446,26 @@
         const track = data?.audios.find(a => a.ext === 'm4a' && a.id !== 30250);
         if (!track?.urls.length) return fail();
         panel.className = 'bp-listen-panel';
-        panel.innerHTML = '<strong>正在听视频</strong><span>使用下方音频控件调整进度 · 点「看视频」返回</span>';
+        panel.innerHTML =
+          '<strong>正在听视频</strong>' +
+          '<span>使用下方音频控件调整进度 · 点「看视频」返回</span>' +
+          '<div class="bp-listen-sleep">' +
+          '<button type="button" data-sleep="15">15分钟</button>' +
+          '<button type="button" data-sleep="30">30分钟</button>' +
+          '<button type="button" data-sleep="60">60分钟</button>' +
+          '<button type="button" data-sleep="0">取消定时</button>' +
+          '<span class="bp-listen-sleep-status"></span>' +
+          '</div>';
         audio.controls = true;
-        panel.append(audio);
+        panel.insertBefore(audio, panel.querySelector('.bp-listen-sleep'));
+        panel.querySelectorAll('[data-sleep]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const min = Number(btn.dataset.sleep) || 0;
+            this.setListenSleepTimer(min, panel);
+            if (min > 0) UIManager.toast(`⏰ 已设定 ${min} 分钟后自动暂停`, 'success');
+          });
+        });
         for (const type of ['click', 'dblclick', 'keydown', 'pointerdown']) {
           panel.addEventListener(type, e => e.stopPropagation());
         }
@@ -3141,11 +3494,16 @@
                 session.position = media.currentTime;
                 session.starting = !media.paused;
                 session.active = true;
+                this.listenAutoContinue = true;
                 media.pause();
                 (player.querySelector('.bpx-player-video-area') || player).append(panel);
                 button.textContent = '看视频';
                 button.setAttribute('aria-pressed', 'true');
-                media.addEventListener('play', () => this.stopListening(true), options);
+                this.setupListenMediaSession(audio, media);
+                media.addEventListener('play', () => {
+                  this.listenAutoContinue = false;
+                  this.stopListening(true);
+                }, options);
                 media.addEventListener('ratechange', sync, options);
                 media.addEventListener('volumechange', sync, options);
                 media.addEventListener('seeking', () => { audio.currentTime = media.currentTime; }, options);
@@ -3198,8 +3556,15 @@
         }
       }
 
-      // 自动宽屏 / 网页全屏
+      // 自动宽屏 / 网页全屏 / 自动最高画质
       this.applyAutoScreenMode();
+      this.applyAutoBestQuality();
+
+      // 切分 P / 下一集后自动延续听视频模式
+      if (this.listenAutoContinue && !this.listenSession && media && this.listenLayout?.button?.isConnected) {
+        const player = this.getPlayerContainer();
+        if (player) this.startListening(player, this.listenLayout.button, media);
+      }
     },
 
     onRouteChanged() {
@@ -3207,6 +3572,7 @@
       // 切视频 / 切 P 时重置 A-B 复读点
       this.abLoop = { a: null, b: null, enabled: false };
       this.autoScreenDoneForUrl = '';
+      this.autoQualityDoneForUrl = '';
       this.activeSpeed = this.getTargetInitialSpeed();
 
       const media = this.getMediaElement();
@@ -3306,6 +3672,14 @@
         });
       } else if (settings.speedRememberMode === 'per_video') {
         Store.setVideoSpeed(UrlCleaner.getVideoKey(), rate);
+        if (rate !== 1.0) Store.saveSettings({ lastCustomSpeed: rate });
+      } else if (settings.speedRememberMode === 'per_uploader') {
+        const { mid } = this.getUploaderInfo();
+        if (mid) {
+          Store.setUploaderSpeed(mid, rate);
+        } else {
+          Store.saveSettings({ currentSpeed: rate });
+        }
         if (rate !== 1.0) Store.saveSettings({ lastCustomSpeed: rate });
       }
     },
@@ -3711,6 +4085,66 @@
       }
     },
 
+    // 自动选择当前账号可用的最高画质
+    applyAutoBestQuality() {
+      const settings = Store.getSettings();
+      if (!settings.autoBestQuality) return;
+      if (this.autoQualityDoneForUrl === window.location.href) return;
+
+      const items = document.querySelectorAll('.bpx-player-ctrl-quality-menu .bpx-player-ctrl-quality-menu-item');
+      if (!items.length) return;
+
+      const isLogin = Boolean(AccountManager.currentNav?.isLogin);
+      const isVip = Number(AccountManager.currentNav?.vipStatus || 0) === 1;
+      let best = null;
+      let bestVal = -1;
+
+      items.forEach((li) => {
+        const val = Number(li.getAttribute('data-value'));
+        if (!Number.isFinite(val)) return;
+        const needVip = Boolean(li.querySelector('.bpx-player-ctrl-quality-badge-bigvip'));
+        if (needVip && !isVip) return;
+        if (val >= 80 && !isLogin) return;
+        if (val > bestVal) {
+          bestVal = val;
+          best = li;
+        }
+      });
+
+      this.autoQualityDoneForUrl = window.location.href;
+      if (best && !best.classList.contains('bpx-state-active')) {
+        best.click();
+        const label = (best.textContent || '').replace(/\s+/g, ' ').trim();
+        if (label) this.showOsd(`📺 已切至 ${label}`);
+      }
+    },
+
+    // 鼠标悬停播放器画面滚轮直接调音量
+    installWheelVolume() {
+      document.addEventListener(
+        'wheel',
+        (e) => {
+          if (!Store.getSettings().wheelVolume) return;
+          if (e.ctrlKey || e.metaKey || e.altKey || Math.abs(e.deltaY) < 4) return;
+          const target = e.target;
+          if (!target || typeof target.closest !== 'function') return;
+          if (!target.closest('.bpx-player-video-area')) return;
+          if (target.closest('.bpx-player-ctrl-playbackrate-menu, .bpx-player-ctrl-quality-menu, .bpx-player-ctrl-setting-box, .bpx-player-dm-setting-box, .bp-listen-panel')) {
+            return;
+          }
+          const media = this.getMediaElement();
+          if (!media || typeof media.volume !== 'number') return;
+          e.preventDefault();
+          const step = e.deltaY < 0 ? 0.05 : -0.05;
+          const nextVol = Math.round(Math.max(0, Math.min(1, media.volume + step)) * 100) / 100;
+          if (nextVol > 0 && media.muted) media.muted = false;
+          media.volume = nextVol;
+          this.showOsd(`🔊 音量 ${Math.round(nextVol * 100)}%`);
+        },
+        { passive: false, capture: true }
+      );
+    },
+
     // 切换账号重载时保存与恢复播放状态
     saveResumeState() {
       const media = this.getMediaElement();
@@ -4051,13 +4485,23 @@
     selectedVideoIdx: 0,
     selectedAudioIdx: 0,
 
+    LARGE_FILE_WARN_BYTES: 300 * 1024 * 1024,
+
     // 下载任务进度状态
     task: {
       active: false,
       stage: '',
       percent: 0,
       detail: '',
+      controller: null,
       abortFn: null,
+    },
+
+    getEstimatedMergedBytes(data = this.currentData) {
+      if (!data) return 0;
+      const v = data.videos?.[this.selectedVideoIdx];
+      const a = data.audios?.[this.selectedAudioIdx];
+      return (v?.estimatedBytes || 0) + (a?.estimatedBytes || 0);
     },
 
     onStateChange: null,
@@ -4126,12 +4570,15 @@
         if (!isCurrent()) return null;
 
         // 整理视频流（按清晰度降序，同清晰度优先 AVC/H.264 便于全平台兼容）
+        const durationSec = Number(dash?.duration || meta.duration || 0);
         const rawVideos = Array.isArray(dash?.video) ? dash.video : [];
         const videos = rawVideos
           .map((v) => {
             const codec = this.CODEC_LABELS[v.codecid] || (v.codecs || '').split('.')[0] || 'Video';
             const qnName = this.QN_LABELS[v.id] || `${v.height || ''}P`;
             const mbps = v.bandwidth ? `${(v.bandwidth / 1000000).toFixed(1)}M` : '';
+            const estimatedBytes = v.bandwidth && durationSec > 0 ? Math.round((v.bandwidth * durationSec) / 8) : 0;
+            const sizeTag = estimatedBytes > 0 ? ` ~${this.formatBytes(estimatedBytes)}` : '';
             const urls = [v.baseUrl || v.base_url, ...(v.backupUrl || v.backup_url || [])].filter(Boolean);
             return {
               id: v.id,
@@ -4140,9 +4587,10 @@
               height: v.height || 0,
               fps: v.frameRate || v.frame_rate || '',
               bandwidth: v.bandwidth || 0,
+              estimatedBytes,
               codec,
               qnName,
-              label: `${qnName} · ${codec}${mbps ? ` (${mbps})` : ''}`,
+              label: `${qnName} · ${codec}${mbps ? ` (${mbps})` : ''}${sizeTag}`,
               urls,
             };
           })
@@ -4168,12 +4616,15 @@
               label: a.bandwidth ? `${Math.round(a.bandwidth / 1000)}K 音频` : '标准音频',
               ext: 'm4a',
             };
+            const estimatedBytes = a.bandwidth && durationSec > 0 ? Math.round((a.bandwidth * durationSec) / 8) : 0;
+            const sizeTag = estimatedBytes > 0 ? ` ~${this.formatBytes(estimatedBytes)}` : '';
             const urls = [a.baseUrl || a.base_url, ...(a.backupUrl || a.backup_url || [])].filter(Boolean);
             return {
               id: a.id,
               bandwidth: a.bandwidth || 0,
+              estimatedBytes,
               ext: info.ext,
-              label: `${info.label} (.${info.ext.toUpperCase()})`,
+              label: `${info.label} (.${info.ext.toUpperCase()})${sizeTag}`,
               urls,
             };
           })
@@ -4401,10 +4852,15 @@
       return { dash, directMp4 };
     },
 
-    downloadBinarySingle(url, onProgress) {
+    downloadBinarySingle(url, onProgress, signal = null) {
       return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(new Error('__ABORTED__'));
         const startTs = Date.now();
         let reqHandle = null;
+        const onAbort = () => {
+          try { reqHandle?.abort?.(); } catch {}
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
         reqHandle = GM_xmlhttpRequest({
           method: 'GET',
           url,
@@ -4419,6 +4875,8 @@
             onProgress?.(e.loaded, e.total || 0, speed);
           },
           onload(res) {
+            signal?.removeEventListener('abort', onAbort);
+            if (signal?.aborted) return reject(new Error('__ABORTED__'));
             if (res.status >= 200 && res.status < 300 && res.response && res.response.byteLength > 0) {
               resolve(res.response);
             } else {
@@ -4426,26 +4884,33 @@
             }
           },
           onerror() {
+            signal?.removeEventListener('abort', onAbort);
             reject(new Error('CDN 下载连接失败'));
           },
           onabort() {
+            signal?.removeEventListener('abort', onAbort);
             reject(new Error('__ABORTED__'));
           },
         });
-        this.task.abortFn = () => {
-          try { reqHandle?.abort?.(); } catch {}
-        };
+        this.task.abortFn = onAbort;
       });
     },
 
-    async downloadBinaryWithFallback(urls, onProgress) {
+    async downloadBinaryWithFallback(urls, onProgress, signal = null) {
       let lastErr = new Error('无可用下载地址');
       for (const u of urls) {
-        try {
-          return await this.downloadBinarySingle(u, onProgress);
-        } catch (err) {
-          if (err.message === '__ABORTED__') throw err;
-          lastErr = err;
+        // 每个 CDN 地址失败后自动重试 1 次（短暂退避），提升大文件稳定性
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (signal?.aborted) throw new Error('__ABORTED__');
+          try {
+            return await this.downloadBinarySingle(u, onProgress, signal);
+          } catch (err) {
+            if (err.message === '__ABORTED__' || signal?.aborted) throw new Error('__ABORTED__');
+            lastErr = err;
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 600));
+            }
+          }
         }
       }
       throw lastErr;
@@ -4463,8 +4928,10 @@
     },
 
     abortCurrent() {
-      if (this.task.active && typeof this.task.abortFn === 'function') {
-        this.task.abortFn();
+      if (!this.task.active) return;
+      try { this.task.controller?.abort(); } catch {}
+      if (typeof this.task.abortFn === 'function') {
+        try { this.task.abortFn(); } catch {}
       }
     },
 
@@ -4480,18 +4947,19 @@
         UIManager.toast('已有下载任务正在进行中，请稍候或先取消', 'warn');
         return;
       }
-      this.task = { active: true, stage: '准备下载...', percent: 0, detail: '', abortFn: null };
+      const controller = new AbortController();
+      this.task = { active: true, stage: '准备下载...', percent: 0, detail: '', controller, abortFn: null };
       this.emitChange();
       try {
-        await executor();
+        await executor(controller.signal);
       } catch (err) {
-        if (err.message === '__ABORTED__') {
+        if (err.message === '__ABORTED__' || controller.signal.aborted) {
           UIManager.toast('已取消下载任务', 'info');
         } else {
           UIManager.toast(`下载失败：${err.message}`, 'error');
         }
       } finally {
-        this.task = { active: false, stage: '', percent: 0, detail: '', abortFn: null };
+        this.task = { active: false, stage: '', percent: 0, detail: '', controller: null, abortFn: null };
         this.emitChange();
       }
     },
@@ -4505,40 +4973,50 @@
         return UIManager.toast('缺少视频轨或音频轨，无法合并', 'warn');
       }
 
-      await this.runTask(async () => {
+      await this.runTask(async (signal) => {
         this.task.stage = `1/3 下载视频轨 (${video.qnName})...`;
         this.emitChange();
-        const videoBuf = await this.downloadBinaryWithFallback(video.urls, (loaded, total, speed) => {
-          const pct = total > 0 ? Math.min(72, Math.round((loaded / total) * 72)) : 20;
+        let videoBuf = await this.downloadBinaryWithFallback(video.urls, (loaded, total, speed) => {
+          const pct = total > 0 ? Math.min(70, Math.round((loaded / total) * 70)) : 20;
           this.task.percent = pct;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        });
+        }, signal);
 
         this.task.stage = `2/3 下载音频轨 (${audio.label})...`;
-        this.task.percent = 74;
+        this.task.percent = 72;
         this.emitChange();
-        const audioBuf = await this.downloadBinaryWithFallback(audio.urls, (loaded, total, speed) => {
-          const pct = total > 0 ? 74 + Math.min(20, Math.round((loaded / total) * 20)) : 82;
+        let audioBuf = await this.downloadBinaryWithFallback(audio.urls, (loaded, total, speed) => {
+          const pct = total > 0 ? 72 + Math.min(18, Math.round((loaded / total) * 18)) : 82;
           this.task.percent = pct;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        });
+        }, signal);
 
-        this.task.stage = '3/3 本地无损音画封装 MP4 中...';
-        this.task.percent = 96;
-        this.task.detail = '纯本地处理，零上传、零重编码画质无损';
+        this.task.stage = '3/3 本地零拷贝无损合并 MP4 中...';
+        this.task.percent = 91;
+        this.task.detail = '可随时点击取消 · 零上传零重编码';
         this.emitChange();
 
-        // 让出 1 帧保证进度条渲染更新
-        await new Promise((r) => setTimeout(r, 40));
+        const { chunks, totalBytes } = await Fmp4Muxer.muxAsync(videoBuf, audioBuf, {
+          signal,
+          onProgress: (p) => {
+            this.task.percent = 91 + Math.round((p / 100) * 8);
+            this.emitChange();
+          },
+        });
+        if (signal.aborted) throw new Error('__ABORTED__');
 
-        const merged = Fmp4Muxer.mux(videoBuf, audioBuf);
+        // 直接用分片视图数组构造 Blob，避免整文件连续内存二次拷贝
+        const blob = new Blob(chunks, { type: 'video/mp4' });
+        videoBuf = null;
+        audioBuf = null;
+
         const filename = `${this.buildBaseFilename(data.meta, video.qnName)}.mp4`;
-        this.saveBlob(new Blob([merged], { type: 'video/mp4' }), filename);
+        this.saveBlob(blob, filename);
         this.task.percent = 100;
         this.emitChange();
-        UIManager.toast(`✅ 完整视频已保存：${filename} (${this.formatBytes(merged.byteLength)})`, 'success');
+        UIManager.toast(`✅ 完整视频已保存：${filename} (${this.formatBytes(totalBytes)})`, 'success');
       });
     },
 
@@ -4547,14 +5025,14 @@
       const audio = data?.audios?.[this.selectedAudioIdx];
       if (!audio) return UIManager.toast('未找到音频轨', 'warn');
 
-      await this.runTask(async () => {
+      await this.runTask(async (signal) => {
         this.task.stage = `正在下载纯音频 (${audio.label})...`;
         this.emitChange();
         const buf = await this.downloadBinaryWithFallback(audio.urls, (loaded, total, speed) => {
           this.task.percent = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        });
+        }, signal);
         const ext = audio.ext || 'm4a';
         const mime = ext === 'flac' ? 'audio/flac' : 'audio/mp4';
         const filename = `${this.buildBaseFilename(data.meta, '音频')}.${ext}`;
@@ -4568,14 +5046,14 @@
       const video = data?.videos?.[this.selectedVideoIdx];
       if (!video) return UIManager.toast('未找到视频轨', 'warn');
 
-      await this.runTask(async () => {
+      await this.runTask(async (signal) => {
         this.task.stage = `正在下载纯视频轨 (${video.qnName})...`;
         this.emitChange();
         const buf = await this.downloadBinaryWithFallback(video.urls, (loaded, total, speed) => {
           this.task.percent = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        });
+        }, signal);
         const filename = `${this.buildBaseFilename(data.meta, `${video.qnName}_无声`)}.mp4`;
         this.saveBlob(new Blob([buf], { type: 'video/mp4' }), filename);
         UIManager.toast(`🎞️ 纯视频轨已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
@@ -4587,14 +5065,14 @@
       const mp4 = data?.directMp4;
       if (!mp4) return UIManager.toast('当前视频无直连 MP4 流，请使用上方「合并完整视频」', 'warn');
 
-      await this.runTask(async () => {
+      await this.runTask(async (signal) => {
         this.task.stage = `正在极速下载官方直连 MP4...`;
         this.emitChange();
         const buf = await this.downloadBinaryWithFallback(mp4.urls, (loaded, total, speed) => {
           this.task.percent = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        });
+        }, signal);
         const filename = `${this.buildBaseFilename(data.meta, '直连MP4')}.mp4`;
         this.saveBlob(new Blob([buf], { type: 'video/mp4' }), filename);
         UIManager.toast(`⚡ 官方 MP4 已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
@@ -4612,6 +5090,109 @@
       if (typeof GM_setClipboard === 'function') GM_setClipboard(cmd);
       else navigator.clipboard?.writeText(cmd);
       UIManager.toast('已复制 FFmpeg 合并命令到剪贴板（超大 4K/8K 推荐）', 'success');
+    },
+  };
+
+  // ============================================================================
+  // 7.6 字幕文本搜索与空降引擎 (SubtitleEngine)
+  // ============================================================================
+  const SubtitleEngine = {
+    key: '',
+    tracks: [],
+    activeIdx: 0,
+    cues: [],
+    loading: false,
+    error: '',
+    query: '',
+
+    reset() {
+      this.key = '';
+      this.tracks = [];
+      this.activeIdx = 0;
+      this.cues = [];
+      this.loading = false;
+      this.error = '';
+    },
+
+    async fetchTrackCues(url) {
+      const fullUrl = url.startsWith('//') ? `https:${url}` : url.replace(/^http:/, 'https:');
+      let text = '';
+      try {
+        const res = await gmRequest({ url: fullUrl, anonymous: false });
+        text = res.responseText || '';
+      } catch {
+        const resp = await fetch(fullUrl);
+        text = await resp.text();
+      }
+      const json = JSON.parse(text);
+      const body = Array.isArray(json?.body) ? json.body : [];
+      return body
+        .filter((item) => item && typeof item.content === 'string')
+        .map((item) => ({
+          from: Number(item.from) || 0,
+          to: Number(item.to) || 0,
+          content: item.content.trim(),
+        }))
+        .filter((item) => item.content);
+    },
+
+    async loadForCurrentVideo({ trackIdx = 0, force = false } = {}) {
+      const curKey = UrlCleaner.getVideoKey();
+      if (!force && this.key === curKey && this.tracks.length > 0 && trackIdx === this.activeIdx && this.cues.length > 0) {
+        return this.cues;
+      }
+      this.loading = true;
+      this.error = '';
+      try {
+        let tracks = this.key === curKey && !force ? this.tracks : [];
+        if (tracks.length === 0) {
+          const meta = await MediaDownloader.extractVideoMeta();
+          if (!meta || !meta.cid) throw new Error('当前页面未检测到可读取字幕的视频');
+          let json = null;
+          try {
+            const { imgKey, subKey } = await MediaDownloader.getWbiKeys();
+            const q = WbiSigner.signParams(
+              meta.bvid ? { bvid: meta.bvid, cid: meta.cid } : { aid: meta.aid, cid: meta.cid },
+              imgKey,
+              subKey
+            );
+            const r = await fetch(`https://api.bilibili.com/x/player/wbi/v2?${q}`, { credentials: 'include' });
+            json = await r.json();
+          } catch {
+            // fallback below
+          }
+          if (!json || json.code !== 0) {
+            const q = meta.bvid ? `bvid=${encodeURIComponent(meta.bvid)}&cid=${meta.cid}` : `aid=${meta.aid}&cid=${meta.cid}`;
+            const r = await fetch(`https://api.bilibili.com/x/player/v2?${q}`, { credentials: 'include' });
+            json = await r.json();
+          }
+          const raw = json?.data?.subtitle?.subtitles;
+          tracks = Array.isArray(raw) ? raw.filter((t) => t && t.subtitle_url) : [];
+        }
+        this.key = curKey;
+        this.tracks = tracks;
+        if (tracks.length === 0) {
+          this.cues = [];
+          this.error = '该视频暂无外挂或 AI 字幕（或需登录后获取）';
+          return [];
+        }
+        const safeIdx = Math.max(0, Math.min(tracks.length - 1, trackIdx));
+        this.activeIdx = safeIdx;
+        this.cues = await this.fetchTrackCues(tracks[safeIdx].subtitle_url);
+        return this.cues;
+      } catch (err) {
+        this.error = err.message || '加载字幕失败';
+        this.cues = [];
+        return [];
+      } finally {
+        this.loading = false;
+      }
+    },
+
+    search(keyword = this.query) {
+      const q = String(keyword || '').trim().toLowerCase();
+      if (!q) return this.cues.slice(0, 60);
+      return this.cues.filter((c) => c.content.toLowerCase().includes(q)).slice(0, 60);
     },
   };
 
@@ -4640,6 +5221,10 @@
         }
         .bp-listen-panel strong { color: white; font-size: 22px; }
         .bp-listen-panel audio { display: block !important; pointer-events: auto; width: min(80%, 480px); }
+        .bp-listen-sleep { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; pointer-events: auto; }
+        .bp-listen-sleep button { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.08); color: #e2e8f0; cursor: pointer; font-size: 12px; }
+        .bp-listen-sleep button:hover, .bp-listen-sleep button.is-active { background: rgba(98,220,255,0.22); border-color: #62dcff; color: #fff; }
+        .bp-listen-sleep-status { font-size: 12px; color: #93c5fd; margin-left: 4px; }
         .bpx-player-video-area:has(> .bp-listen-panel) .bpx-player-control-wrap { z-index: 101; }
       `];
       if (s.injectNativeRateMenu) {
@@ -4777,14 +5362,91 @@
       ['职业', '灯塔守护人', '野生动物救助员', '调律师日常', '列车检修员']
     ],
     batch: [],
+    getPrefs() {
+      return Store.getDiscoveryPrefs();
+    },
+    addCustomTopic(category, topic) {
+      const c = String(category || '自定义').trim().slice(0, 12);
+      const t = String(topic || '').trim().slice(0, 24);
+      if (!t) return false;
+      const prefs = this.getPrefs();
+      if (prefs.customTopics.some((item) => item.topic === t)) return false;
+      prefs.customTopics.push({ category: c, topic: t });
+      Store.saveDiscoveryPrefs(prefs);
+      return true;
+    },
+    removeCustomTopic(topic) {
+      const prefs = this.getPrefs();
+      prefs.customTopics = prefs.customTopics.filter((item) => item.topic !== topic);
+      Store.saveDiscoveryPrefs(prefs);
+    },
+    setFeedback(category, type) {
+      const prefs = this.getPrefs();
+      prefs.likedCategories = prefs.likedCategories.filter((c) => c !== category);
+      prefs.dislikedCategories = prefs.dislikedCategories.filter((c) => c !== category);
+      if (type === 'like') prefs.likedCategories.push(category);
+      else if (type === 'dislike') prefs.dislikedCategories.push(category);
+      Store.saveDiscoveryPrefs(prefs);
+    },
+    buildCategoryMap() {
+      const map = new Map();
+      for (const [category, ...topics] of this.groups) {
+        map.set(category, [...topics]);
+      }
+      const prefs = this.getPrefs();
+      for (const item of prefs.customTopics) {
+        if (!item?.topic) continue;
+        const cat = item.category || '自定义';
+        if (!map.has(cat)) map.set(cat, []);
+        const arr = map.get(cat);
+        if (!arr.includes(item.topic)) arr.push(item.topic);
+      }
+      return map;
+    },
     refresh() {
-      const pool = this.groups.slice();
-      const previous = this.batch.map(item => item.topic);
-      this.batch = Array.from({ length: 4 }, () => {
-        const [category, ...topics] = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
-        const choices = topics.filter(topic => !previous.includes(topic));
-        return { category, topic: choices[Math.floor(Math.random() * choices.length)] };
+      const prefs = this.getPrefs();
+      const map = this.buildCategoryMap();
+      const previous = this.batch.map((item) => item.topic);
+      const recentSet = new Set(prefs.recentTopics || []);
+      const dislikedSet = new Set(prefs.dislikedCategories || []);
+      const likedSet = new Set(prefs.likedCategories || []);
+
+      const allCats = Array.from(map.keys());
+      // 若过滤掉不感兴趣分类后仍至少有 4 个分类，则跳过不感兴趣分类
+      const filteredCats = allCats.filter((c) => !dislikedSet.has(c));
+      const baseCats = filteredCats.length >= 4 ? filteredCats : allCats;
+      // 优先选择包含非上一批话题的分类，确保只有 1 个自定义话题的分类不会连续两批重复
+      const nonRepeatCats = baseCats.filter((c) => (map.get(c) || []).some((t) => !previous.includes(t)));
+      const candidateCats = nonRepeatCats.length >= 4 ? nonRepeatCats : baseCats;
+
+      // 喜欢的分类加权（增加被抽中概率）
+      const weightedPool = [];
+      for (const c of candidateCats) {
+        weightedPool.push(c);
+        if (likedSet.has(c)) weightedPool.push(c);
+      }
+
+      const chosenCats = [];
+      let safety = 0;
+      while (chosenCats.length < 4 && safety++ < 100) {
+        const pick = weightedPool[Math.floor(Math.random() * weightedPool.length)];
+        if (!chosenCats.includes(pick)) chosenCats.push(pick);
+      }
+
+      this.batch = chosenCats.map((category) => {
+        const topics = map.get(category) || [];
+        // 严格排除上一批话题；再优先排除近期推荐过的话题
+        const nonPrev = topics.filter((t) => !previous.includes(t));
+        const base = nonPrev.length > 0 ? nonPrev : topics;
+        const fresh = base.filter((t) => !recentSet.has(t));
+        const finalChoices = fresh.length > 0 ? fresh : base;
+        const topic = finalChoices[Math.floor(Math.random() * finalChoices.length)];
+        return { category, topic };
       });
+
+      const nextRecent = [...(prefs.recentTopics || []), ...this.batch.map((i) => i.topic)];
+      prefs.recentTopics = nextRecent.slice(-12);
+      Store.saveDiscoveryPrefs(prefs);
     },
     usage() {
       return GM_getValue('bp_local_usage', { days: 0, opens: 0, searches: 0 });
@@ -6350,10 +7012,20 @@
           <div class="bp-toggle-row">
             <div>
               <div class="bp-toggle-label">倍速记忆方式</div>
-              <div class="bp-toggle-desc">切换视频或刷新后的默认行为</div>
+              <div class="bp-toggle-desc">
+                ${(() => {
+                  const up = PlayerEngine.getUploaderInfo();
+                  if (settings.speedRememberMode === 'per_uploader' && up.mid) {
+                    const saved = Store.getUploaderSpeed(up.mid);
+                    return `当前 UP：${escapeHtml(up.name || up.mid)}${saved ? `（已记 ${SpeedUtils.format(saved)}）` : '（未单独设置）'}`;
+                  }
+                  return '切换视频或刷新后的默认行为';
+                })()}
+              </div>
             </div>
             <select class="bp-select" id="bp-spd-remember">
               <option value="global" ${settings.speedRememberMode === 'global' ? 'selected' : ''}>全局记住</option>
+              <option value="per_uploader" ${settings.speedRememberMode === 'per_uploader' ? 'selected' : ''}>按 UP 主记住</option>
               <option value="per_video" ${settings.speedRememberMode === 'per_video' ? 'selected' : ''}>按单视频记住</option>
               <option value="session" ${settings.speedRememberMode === 'session' ? 'selected' : ''}>仅本次会话</option>
             </select>
@@ -6547,9 +7219,16 @@
             ` : ''}
 
             <div class="bp-btn-group" style="flex-direction:column; gap:7px; margin-top:10px;">
+              ${(() => {
+                const estBytes = dl.getEstimatedMergedBytes(data);
+                if (estBytes >= dl.LARGE_FILE_WARN_BYTES) {
+                  return `<div class="bp-alert" id="bp-dl-size-warn" style="margin:0;">⚠️ 预估合并体积约 <b>${dl.formatBytes(estBytes)}</b>，超大文件在浏览器内合并可能占用较高内存，推荐改用下方「复制 FFmpeg 命令行」或分轨下载。</div>`;
+                }
+                return `<div id="bp-dl-size-warn" style="display:none;"></div>`;
+              })()}
               ${data.videos.length > 0 && data.audios.length > 0 ? `
                 <button class="bp-btn bp-btn-primary" id="bp-dl-merged" ${task.active ? 'disabled' : ''}>
-                  🎬 一键下载音画合一 MP4（本地无损合并）
+                  🎬 一键下载音画合一 MP4（本地无损合并${dl.getEstimatedMergedBytes(data) > 0 ? ` · 约 ${dl.formatBytes(dl.getEstimatedMergedBytes(data))}` : ''}）
                 </button>
               ` : ''}
               <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px;">
@@ -6621,11 +7300,32 @@
         dl.resolveCurrentVideo({ force: true });
       });
 
+      const refreshMergedEstimate = () => {
+        const estBytes = dl.getEstimatedMergedBytes(data);
+        const mergeBtn = body.querySelector('#bp-dl-merged');
+        if (mergeBtn) {
+          mergeBtn.textContent = `🎬 一键下载音画合一 MP4（本地无损合并${estBytes > 0 ? ` · 约 ${dl.formatBytes(estBytes)}` : ''}）`;
+        }
+        const warnEl = body.querySelector('#bp-dl-size-warn');
+        if (warnEl) {
+          if (estBytes >= dl.LARGE_FILE_WARN_BYTES) {
+            warnEl.style.display = '';
+            warnEl.className = 'bp-alert';
+            warnEl.style.margin = '0';
+            warnEl.innerHTML = `⚠️ 预估合并体积约 <b>${dl.formatBytes(estBytes)}</b>，超大文件在浏览器内合并可能占用较高内存，推荐改用下方「复制 FFmpeg 命令行」或分轨下载。`;
+          } else {
+            warnEl.style.display = 'none';
+          }
+        }
+      };
+
       body.querySelector('#bp-dl-video-sel')?.addEventListener('change', (e) => {
         dl.selectedVideoIdx = Number(e.target.value) || 0;
+        refreshMergedEstimate();
       });
       body.querySelector('#bp-dl-audio-sel')?.addEventListener('change', (e) => {
         dl.selectedAudioIdx = Number(e.target.value) || 0;
+        refreshMergedEstimate();
       });
 
       body.querySelector('#bp-dl-merged')?.addEventListener('click', () => dl.downloadMergedMp4());
@@ -6774,6 +7474,37 @@
               <span class="bp-switch-slider"></span>
             </label>
           </div>
+          <div class="bp-toggle-row">
+            <div>
+              <div class="bp-toggle-label">🌙 夜间自动切极夜 (22:00–07:00)</div>
+              <div class="bp-toggle-desc">夜间时段自动切换为护眼极夜液态主题</div>
+            </div>
+            <label class="bp-switch">
+              <input type="checkbox" id="bp-g-autonight" ${s.glassAutoNight ? 'checked' : ''} />
+              <span class="bp-switch-slider"></span>
+            </label>
+          </div>
+          <div class="bp-toggle-row">
+            <div>
+              <div class="bp-toggle-label">⚡ 渲染性能档位</div>
+              <div class="bp-toggle-desc">老电脑或核显建议切「极简」或「均衡」</div>
+            </div>
+            <div class="bp-segment" style="grid-template-columns:repeat(3,1fr); width:168px;">
+              <button class="bp-seg-btn ${s.glassPerfTier === 'minimal' ? 'active' : ''}" data-perf="minimal">极简</button>
+              <button class="bp-seg-btn ${s.glassPerfTier === 'balanced' ? 'active' : ''}" data-perf="balanced">均衡</button>
+              <button class="bp-seg-btn ${s.glassPerfTier === 'rich' ? 'active' : ''}" data-perf="rich">精致</button>
+            </div>
+          </div>
+          <div class="bp-toggle-row">
+            <div>
+              <div class="bp-toggle-label">🚫 仅在当前站点禁用美化</div>
+              <div class="bp-toggle-desc">当前域名：${escapeHtml(location.hostname)}</div>
+            </div>
+            <label class="bp-switch">
+              <input type="checkbox" id="bp-g-disable-host" ${ThemePack.isDisabledOnHost(s, location.hostname) ? 'checked' : ''} />
+              <span class="bp-switch-slider"></span>
+            </label>
+          </div>
         </div>
       `;
 
@@ -6832,6 +7563,27 @@
       body.querySelector('#bp-g-glow')?.addEventListener('change', (e) => {
         Store.saveSettings({ glassPlayerGlow: e.target.checked });
         ThemePack.apply();
+      });
+      body.querySelector('#bp-g-autonight')?.addEventListener('change', (e) => {
+        Store.saveSettings({ glassAutoNight: e.target.checked });
+        ThemePack.apply();
+        this.toast(e.target.checked ? '🌙 已开启夜间自动极夜模式' : '已关闭夜间自动切换', 'info');
+      });
+      body.querySelectorAll('[data-perf]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          Store.saveSettings({ glassPerfTier: btn.dataset.perf });
+          ThemePack.apply();
+          this.renderBeautyTab(body);
+        });
+      });
+      body.querySelector('#bp-g-disable-host')?.addEventListener('change', (e) => {
+        const curHost = location.hostname;
+        const list = new Set(Store.getSettings().glassDisabledHosts || []);
+        if (e.target.checked) list.add(curHost);
+        else list.delete(curHost);
+        Store.saveSettings({ glassDisabledHosts: Array.from(list) });
+        ThemePack.apply();
+        this.toast(e.target.checked ? `已在 ${curHost} 禁用美化` : `已在 ${curHost} 恢复美化`, 'info');
       });
       body.querySelector('#bp-wall-dark')?.addEventListener('change', (e) => {
         Store.saveSettings({ glassDarkTone: e.target.checked });
@@ -6909,20 +7661,43 @@
 
     renderDiscovery(slot) {
       if (!Discovery.batch.length) Discovery.refresh();
+      const prefs = Discovery.getPrefs();
+      const liked = new Set(prefs.likedCategories);
+      const disliked = new Set(prefs.dislikedCategories);
       slot.innerHTML = `
         <div class="bp-card">
-          <div class="bp-card-title">换个领域看看 <button class="bp-btn" id="bp-shuffle">换一批</button></div>
-          <p>从本地题库随机抽取，点击到 B 站搜索。搜索结果仍由 B 站排序。</p>
+          <div class="bp-card-title"><span>🧭 换个领域看看</span> <button class="bp-btn bp-btn-sm" id="bp-shuffle">换一批</button></div>
+          <p class="bp-muted" style="margin:0 0 8px;">从本地题库随机抽取（自动避开近期重复），点击到 B 站搜索。</p>
           ${Discovery.batch.map(({ category, topic }) => `
-            <a class="bp-btn" style="display:flex;justify-content:space-between;margin:7px 0;text-decoration:none"
-               href="https://search.bilibili.com/all?keyword=${encodeURIComponent(topic)}" target="_blank" rel="noopener noreferrer">
-              <span>${category} · ${topic}</span> ↗
-            </a>`).join('')}
+            <div style="display:flex;align-items:center;gap:5px;margin:7px 0;">
+              <a class="bp-btn bp-disc-link" style="flex:1;justify-content:space-between;text-decoration:none"
+                 href="https://search.bilibili.com/all?keyword=${encodeURIComponent(topic)}" target="_blank" rel="noopener noreferrer">
+                <span>${escapeHtml(category)} · ${escapeHtml(topic)}</span> ↗
+              </a>
+              <button class="bp-icon-btn bp-disc-like" data-cat="${escapeHtml(category)}" title="喜欢此领域（提高推荐权重）" style="width:26px;height:26px;font-size:12px;${liked.has(category) ? 'color:#86efac;background:rgba(34,197,94,0.18);' : ''}">👍</button>
+              <button class="bp-icon-btn bp-disc-dislike" data-cat="${escapeHtml(category)}" title="不感兴趣（减少出现）" style="width:26px;height:26px;font-size:12px;${disliked.has(category) ? 'color:#fca5a5;background:rgba(239,68,68,0.18);' : ''}">👎</button>
+            </div>`).join('')}
         </div>
         <div class="bp-card">
-          <div class="bp-card-title">本机统计 <button class="bp-btn" id="bp-clear-counts">清零</button></div>
-          <p id="bp-counts"></p>
-          <p>仅统计面板使用情况，不上传，不区分账号。</p>
+          <div class="bp-card-title"><span>✨ 自定义兴趣题库 (${prefs.customTopics.length})</span></div>
+          <div class="bp-row" style="gap:5px;">
+            <input class="bp-input" id="bp-disc-cat" placeholder="分类如: 摄影" style="width:88px;" />
+            <input class="bp-input" id="bp-disc-topic" placeholder="话题如: 胶片冲洗" style="flex:1;" />
+            <button class="bp-btn bp-btn-primary bp-btn-sm" id="bp-disc-add">+ 添加</button>
+          </div>
+          ${prefs.customTopics.length > 0 ? `
+            <div class="bp-chips" style="margin-top:8px;">
+              ${prefs.customTopics.map((it) => `
+                <span class="bp-chip" style="padding:3px 8px;font-size:11px;">
+                  <span>${escapeHtml(it.category)}·${escapeHtml(it.topic)}</span>
+                  <span class="bp-chip-del bp-disc-del" data-topic="${escapeHtml(it.topic)}">×</span>
+                </span>`).join('')}
+            </div>` : ''}
+        </div>
+        <div class="bp-card">
+          <div class="bp-card-title"><span>📊 本机统计</span> <button class="bp-btn bp-btn-sm" id="bp-clear-counts">清零</button></div>
+          <p id="bp-counts" style="margin:0 0 6px;"></p>
+          <p class="bp-muted" style="margin:0 0 8px;">仅统计面板使用情况，不上传，不区分账号。</p>
           <a class="bp-btn" id="bp-star" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer">⭐ 在 GitHub 支持项目</a>
         </div>`;
       const update = () => {
@@ -6934,8 +7709,37 @@
         Discovery.refresh();
         this.renderDiscovery(slot);
       };
-      slot.querySelectorAll('a:not(#bp-star)').forEach(link => {
+      slot.querySelectorAll('.bp-disc-link').forEach((link) => {
         link.onclick = () => { Discovery.record('searches'); update(); };
+      });
+      slot.querySelectorAll('.bp-disc-like').forEach((btn) => {
+        btn.onclick = () => {
+          const cat = btn.dataset.cat;
+          Discovery.setFeedback(cat, liked.has(cat) ? 'none' : 'like');
+          this.toast(liked.has(cat) ? `已取消偏好「${cat}」` : `👍 将多为你推荐「${cat}」`, 'info');
+          this.renderDiscovery(slot);
+        };
+      });
+      slot.querySelectorAll('.bp-disc-dislike').forEach((btn) => {
+        btn.onclick = () => {
+          const cat = btn.dataset.cat;
+          Discovery.setFeedback(cat, disliked.has(cat) ? 'none' : 'dislike');
+          this.toast(disliked.has(cat) ? `已恢复领域「${cat}」` : `👎 已降低「${cat}」出现频率`, 'info');
+          this.renderDiscovery(slot);
+        };
+      });
+      slot.querySelector('#bp-disc-add').onclick = () => {
+        const cat = slot.querySelector('#bp-disc-cat').value;
+        const topic = slot.querySelector('#bp-disc-topic').value;
+        if (!Discovery.addCustomTopic(cat, topic)) return this.toast('请输入有效且不重复的话题', 'warn');
+        this.toast(`已加入自定义话题：${topic}`, 'success');
+        this.renderDiscovery(slot);
+      };
+      slot.querySelectorAll('.bp-disc-del').forEach((btn) => {
+        btn.onclick = () => {
+          Discovery.removeCustomTopic(btn.dataset.topic);
+          this.renderDiscovery(slot);
+        };
       });
       slot.querySelector('#bp-clear-counts').onclick = () => {
         GM_deleteValue('bp_local_usage');
@@ -7046,6 +7850,23 @@
             </div>
           ` : ''}
         </div>
+
+        <div class="bp-card">
+          <div class="bp-card-title">
+            <span>🔍 字幕文本搜索与空降</span>
+            <button class="bp-btn bp-btn-sm" id="bp-sub-load">${SubtitleEngine.loading ? '加载中...' : '拉取字幕'}</button>
+          </div>
+          ${SubtitleEngine.error ? `<div class="bp-muted" style="margin-bottom:6px;color:#fcd34d;">${escapeHtml(SubtitleEngine.error)}</div>` : ''}
+          ${SubtitleEngine.tracks.length > 0 && SubtitleEngine.key === videoKey ? `
+            <div class="bp-row" style="margin-bottom:6px;gap:5px;">
+              <select class="bp-select" id="bp-sub-track" style="max-width:128px;">
+                ${SubtitleEngine.tracks.map((t, i) => `<option value="${i}" ${i === SubtitleEngine.activeIdx ? 'selected' : ''}>${escapeHtml(t.lan_doc || t.lan || `字幕${i + 1}`)}</option>`).join('')}
+              </select>
+              <input class="bp-input" id="bp-sub-query" placeholder="输入关键词定位台词..." value="${escapeHtml(SubtitleEngine.query)}" style="flex:1;" />
+            </div>
+            <div class="bp-bm-list" id="bp-sub-results"></div>
+          ` : `<div class="bp-muted">点击「拉取字幕」即可搜索台词并一键空降时间点。</div>`}
+        </div>
       `;
 
       // 截图 & 快捷工具
@@ -7143,6 +7964,42 @@
           PlayerEngine.seekTo(parseFloat(item.dataset.time));
         });
       });
+
+      // 字幕搜索与空降
+      const renderSubResults = () => {
+        const box = body.querySelector('#bp-sub-results');
+        if (!box) return;
+        const hits = SubtitleEngine.search(SubtitleEngine.query);
+        if (hits.length === 0) {
+          box.innerHTML = `<div class="bp-muted" style="padding:4px;">未匹配到相关台词</div>`;
+          return;
+        }
+        box.innerHTML = hits
+          .map(
+            (c) => `
+          <div class="bp-bm-item bp-sub-item" data-time="${c.from}">
+            <span class="bp-bm-time">${formatTime(c.from)}</span>
+            <span class="bp-bm-note" title="${escapeHtml(c.content)}">${escapeHtml(c.content)}</span>
+          </div>`
+          )
+          .join('');
+        box.querySelectorAll('.bp-sub-item').forEach((el) => {
+          el.addEventListener('click', () => PlayerEngine.seekTo(parseFloat(el.dataset.time)));
+        });
+      };
+      body.querySelector('#bp-sub-load')?.addEventListener('click', async () => {
+        await SubtitleEngine.loadForCurrentVideo({ trackIdx: SubtitleEngine.activeIdx, force: true });
+        this.renderLabTab(body);
+      });
+      body.querySelector('#bp-sub-track')?.addEventListener('change', async (e) => {
+        await SubtitleEngine.loadForCurrentVideo({ trackIdx: Number(e.target.value) || 0, force: false });
+        this.renderLabTab(body);
+      });
+      body.querySelector('#bp-sub-query')?.addEventListener('input', (e) => {
+        SubtitleEngine.query = e.target.value;
+        renderSubResults();
+      });
+      renderSubResults();
     },
 
     // ---------- Tab 4: 增强与净化设置 ----------
@@ -7179,7 +8036,23 @@
           ${toggleRow('bp-set-protect-logout', '🛡️ 保护官方退出按钮', '点击 B 站原生「退出登录」时提醒，防止服务端注销已存账号', s.protectNativeLogout)}
           ${toggleRow('bp-set-auto-capture', '💾 自动同步当前账号', '打开 B 站时自动保存/更新当前已登录账号凭证', s.autoCaptureAccount)}
           ${toggleRow('bp-set-native-rate', '⚡ 注入 B 站原生倍速菜单', '将自定义倍速直接显示在播放器右下角倍速列表中', s.injectNativeRateMenu)}
+          ${toggleRow('bp-set-auto-quality', '📺 自动选择最高可用画质', '打开视频自动切换当前账号权限内的最高清晰度', s.autoBestQuality)}
+          ${toggleRow('bp-set-wheel-vol', '🔊 播放器滚轮调节音量', '鼠标悬停视频画面时上下滚轮快速调节音量', s.wheelVolume)}
           ${toggleRow('bp-set-dock', '🧲 悬浮胶囊闲置半透明贴边', '减少对屏幕右侧内容的视觉占用', s.autoDockPill)}
+        </div>
+
+        <div class="bp-card">
+          <div class="bp-card-title"><span>💾 配置备份与迁移（不含账号 Cookie）</span></div>
+          <div class="bp-btn-group" style="margin-bottom:6px;">
+            <button class="bp-btn bp-btn-blue bp-btn-sm" id="bp-cfg-export" style="flex:1;">📤 导出配置 JSON</button>
+            <button class="bp-btn bp-btn-sm" id="bp-cfg-toggle-import" style="flex:1;">📥 导入配置 JSON</button>
+          </div>
+          <div id="bp-cfg-import-box" style="display:none;margin-top:6px;">
+            <textarea class="bp-textarea" id="bp-cfg-import-text" placeholder="粘贴导出的 BiliPulse 配置 JSON..."></textarea>
+            <div class="bp-btn-group" style="margin-top:6px;justify-content:flex-end;">
+              <button class="bp-btn bp-btn-primary bp-btn-sm" id="bp-cfg-import-apply">确认导入并生效</button>
+            </div>
+          </div>
         </div>
 
         <div class="bp-card">
@@ -7226,7 +8099,33 @@
         PageEnhancer.apply();
         PlayerEngine.injectNativeRateMenu();
       });
+      bindToggle('bp-set-auto-quality', 'autoBestQuality', () => {
+        PlayerEngine.autoQualityDoneForUrl = '';
+        PlayerEngine.applyAutoBestQuality();
+      });
+      bindToggle('bp-set-wheel-vol', 'wheelVolume');
       bindToggle('bp-set-dock', 'autoDockPill', () => this.updatePill());
+
+      body.querySelector('#bp-cfg-export')?.addEventListener('click', () => {
+        const text = JSON.stringify(Store.exportAllConfig(), null, 2);
+        if (typeof GM_setClipboard === 'function') GM_setClipboard(text);
+        else navigator.clipboard?.writeText(text);
+        this.toast('📤 已复制配置 JSON 到剪贴板（不含账号 Cookie）', 'success');
+      });
+      body.querySelector('#bp-cfg-toggle-import')?.addEventListener('click', () => {
+        const box = body.querySelector('#bp-cfg-import-box');
+        if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
+      });
+      body.querySelector('#bp-cfg-import-apply')?.addEventListener('click', () => {
+        const text = body.querySelector('#bp-cfg-import-text')?.value?.trim() || '';
+        const res = Store.importAllConfig(text);
+        if (!res.ok) return this.toast(res.error, 'error');
+        PageEnhancer.apply();
+        ThemePack.apply();
+        PlayerEngine.injectNativeRateMenu();
+        this.refreshAll();
+        this.toast(`✅ 已成功导入：${res.summary}`, 'success');
+      });
       bindToggle('bp-set-home-carousel', 'hideHomeCarousel', () => PageEnhancer.apply());
       bindToggle('bp-set-home-ads', 'hideHomeAds', () => PageEnhancer.apply());
       bindToggle('bp-set-right-promo', 'hideRightPromo', () => PageEnhancer.apply());
@@ -7251,6 +8150,9 @@
       // 路由切换时清理旧视频的解析缓存
       if (MediaDownloader.resolvedKey !== UrlCleaner.getVideoKey()) {
         MediaDownloader.resetResolution();
+      }
+      if (SubtitleEngine.key !== UrlCleaner.getVideoKey()) {
+        SubtitleEngine.reset();
       }
       if (UIManager.drawerOpen && (UIManager.activeTab === 'more' || UIManager.activeTab === 'download')) {
         UIManager.renderActiveTab();
@@ -7304,7 +8206,7 @@
     globalThis.__BILIPULSE_TEST_HOOK__({
       QRCodeEngine, CookieParser, SpeedUtils, UrlCleaner, WbiSigner, Fmp4Muxer, ThemePack,
       GLASS_PRESETS, formatTime, DEFAULT_SETTINGS, STORAGE_KEYS, AccountManager, Store,
-      UIManager, MediaDownloader, PlayerEngine, Discovery,
+      UIManager, MediaDownloader, PlayerEngine, Discovery, SubtitleEngine,
     });
     return;
   }

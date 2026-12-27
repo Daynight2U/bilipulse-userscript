@@ -27,7 +27,7 @@ function setup() {
   const jobs = new Map();
   let seq = 0;
   const ctx = {
-    URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView, Blob,
+    URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView, Blob, AbortController,
     window: { location },
     __BILIPULSE_TEST_HOOK__(api) { ctx.api = api; },
     localStorage: {
@@ -425,4 +425,75 @@ test('主题 · 新安装默认极夜，浅色卡片各自着色并保留已选�
     cards.add(css.match(/--bp-glass-bg: ([^;]+)/)[1]);
   }
   assert.equal(cards.size, 3);
+});
+
+test('配置导出不含账号 Cookie，导入不覆盖现有账号库', () => {
+  const { ctx, store } = setup();
+  store.saveAccounts([{ uid: '123', uname: '测试号', cookies: { SESSDATA: 'secret_sess' } }]);
+  store.saveSettings({ glassPreset: 'glacier', autoBestQuality: true, wheelVolume: false });
+  store.setUploaderSpeed('999', 2.25);
+  store.saveBookmarks('BV123', [{ id: 'b1', time: 42, note: '重点' }]);
+  const exported = store.exportAllConfig();
+  const json = JSON.stringify(exported);
+  assert.ok(!json.includes('secret_sess'), '导出配置绝不能包含 SESSDATA');
+  assert.equal('accounts' in exported, false);
+
+  store.saveSettings({ glassPreset: 'midnight', autoBestQuality: false });
+  store.setUploaderSpeed('999', 1.0);
+  const res = store.importAllConfig(json);
+  assert.equal(res.ok, true);
+  assert.equal(store.getSettings().glassPreset, 'glacier');
+  assert.equal(store.getSettings().autoBestQuality, true);
+  assert.equal(store.getUploaderSpeed('999'), 2.25);
+  assert.equal(store.getAccounts()[0].cookies.SESSDATA, 'secret_sess');
+});
+
+test('破茧探索 · 自定义主题、不感兴趣过滤与近期去重', () => {
+  const { Discovery } = setup().ctx.api;
+  assert.equal(Discovery.addCustomTopic('摄影', '胶片冲洗'), true);
+  assert.equal(Discovery.addCustomTopic('摄影', '胶片冲洗'), false);
+  Discovery.setFeedback('自然', 'dislike');
+  for (let i = 0; i < 20; i++) {
+    const prev = Discovery.batch.map((item) => item.topic);
+    Discovery.refresh();
+    assert.equal(new Set(Discovery.batch.map((item) => item.category)).size, 4);
+    assert.ok(Discovery.batch.every((item) => !prev.includes(item.topic)));
+    assert.ok(Discovery.batch.every((item) => item.category !== '自然'), '不感兴趣的分类应被过滤');
+  }
+  Discovery.removeCustomTopic('胶片冲洗');
+  assert.equal(Discovery.getPrefs().customTopics.length, 0);
+});
+
+test('下载 · 预估合并体积及合并阶段取消不会调用保存', async () => {
+  const { ctx, dl } = setup();
+  let saved = 0;
+  dl.saveBlob = () => { saved++; };
+  dl.resolvedKey = ctx.api.UrlCleaner.getVideoKey();
+  dl.resolvedData = {
+    meta: { title: 'Test' },
+    videos: [{ qnName: '1080P', estimatedBytes: 400 * 1024 * 1024, urls: ['https://test.invalid/v.m4s'] }],
+    audios: [{ label: '192K', ext: 'm4a', estimatedBytes: 10 * 1024 * 1024, urls: ['https://test.invalid/a.m4s'] }],
+  };
+  assert.equal(dl.getEstimatedMergedBytes(), 410 * 1024 * 1024);
+  assert.ok(dl.getEstimatedMergedBytes() >= dl.LARGE_FILE_WARN_BYTES);
+
+  // 模拟进入 muxAsync 后用户取消下载
+  dl.downloadBinaryWithFallback = async (_urls, _p, signal) => {
+    dl.abortCurrent();
+    if (signal?.aborted) throw new Error('__ABORTED__');
+    return new ArrayBuffer(16);
+  };
+  await dl.downloadMergedMp4();
+  assert.equal(saved, 0);
+  assert.equal(dl.task.active, false);
+});
+
+test('UP 主独立倍速记忆按 mid 保存与读取', () => {
+  const { ctx, store } = setup();
+  const pe = ctx.api.PlayerEngine;
+  ctx.window.__INITIAL_STATE__ = { videoData: { owner: { mid: 4242, name: '测试UP' } } };
+  store.saveSettings({ speedRememberMode: 'per_uploader', currentSpeed: 1.0 });
+  pe.persistSpeed(2.5);
+  assert.equal(store.getUploaderSpeed('4242'), 2.5);
+  assert.equal(pe.getTargetInitialSpeed(), 2.5);
 });
