@@ -1,4 +1,4 @@
-# BiliPulse 宣传素材 · v1.6.2
+# BiliPulse 宣传素材 · Edge 实拍版
 
 ![横版总览](overview.jpg)
 
@@ -15,11 +15,11 @@
 
 [README 横幅](banner.png) · [GitHub 社交预览](social.png) · [矢量标志](logo.svg) · [透明背景标志](logo.png)
 
-第 8 张的二维码指向 [GitHub 仓库](https://github.com/Daynight2U/bilipulse-userscript)。账号、倍速、下载、美化和探索面板来自脚本的本地渲染，使用虚构账号和视频数据。山景、播放器和听视频控件为宣传示意图。
+第 8 张的二维码指向 [GitHub 仓库](https://github.com/Daynight2U/bilipulse-userscript)。面板取自 Edge 中运行的 BiliPulse，使用局部截图展示切号、倍速、下载选项、外观、听视频和破茧探索。美化对比采用同一页面的分区导航。图片没有收录视频画面、标题、封面、评论或用户账号列表。
 
 ## 修改文案
 
-解压后用 Edge 打开 [index.html](index.html)，通过底部工具栏切换图片、横竖版和编辑文案。「保存文案」会在浏览器本地保存并下载 copy.json。将该文件放到 index.html 同级，导出程序就会读取它。也可直接修改 index.html 的 rows 数组、version 变量和 CSS。保留 ui 目录与 logo.svg。
+解压后用 Edge 打开 [index.html](index.html)，通过底部工具栏切换图片、横竖版和编辑文案。「保存文案」会在浏览器本地保存并下载 copy.json。将该文件放到 index.html 同级，导出程序就会读取它。也可直接修改 index.html 的 rows 数组和 CSS。保留 ui 目录与 logo.svg。
 
 ## 批量导出
 
@@ -33,4 +33,4 @@ node export.cjs
 
 单独运行 `node export.cjs vertical` 可只导出竖版。其他参数为 wide、banner、social。已安装 Playwright 和浏览器时，也可以用 BP_PLAYWRIGHT 和 BP_CHROMIUM 指定模块目录和浏览器可执行文件。
 
-仓库中更新脚本后，可在 docs/promo 运行 `node capture.cjs` 重新生成面板截图和二维码，再运行导出程序。截图程序依赖仓库根目录的 bilipulse.user.js，独立素材包使用随附的截图即可。
+如需更新界面图片，请直接在 Edge 截取对应控件，按 ui 目录的文件名和宽高比替换。避免截入账号列表、第三方视频内容和通知。重新导出后检查横竖两种构图。
