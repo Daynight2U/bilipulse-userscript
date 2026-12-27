@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.2.3
+// @version      1.3.0
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
 // @author       Daynight2U
@@ -106,6 +106,7 @@
     // 播放器 & 页面增强
     autoScreenMode: 'none', // 'none' | 'wide' | 'web'
     hideHomeAds: true,
+    hideHomeCarousel: true,
     hideRightPromo: true,
     hideDownloadTip: true,
     hideEndOverlay: false,
@@ -115,7 +116,7 @@
 
     // 圆角毛玻璃美化包设置
     glassEnabled: true,
-    glassPreset: 'sakura', // 'sakura' | 'midnight' | 'glacier' | 'sunset' | 'custom'
+    glassPreset: 'midnight', // 'sakura' | 'midnight' | 'glacier' | 'sunset' | 'custom'
     glassDarkTone: false, // 自定义壁纸模式下选用深色或亮色毛玻璃卡片
     glassRadius: 14, // 全局圆角 (8 ~ 24 px)
     glassBlur: 20, // 毛玻璃模糊度 (4 ~ 32 px)
@@ -1281,19 +1282,19 @@
     sakura: {
       id: 'sakura',
       name: '☁️ 晴空微樱',
-      desc: '克制柔雾珠光 · 通透苹果白磨砂玻璃',
+      desc: '樱粉花雾 · 薰衣草紫与晴空蓝',
       dark: false,
-      swatch: 'linear-gradient(135deg, #f8eef4 0%, #eef4fc 55%, #f3f1fb 100%)',
+      tint: '255, 241, 250',
+      swatch: 'linear-gradient(125deg, #ff9fc9, #ffe2ef 48%, #ccb4ff)',
       bgCss: `
-        background-color: #f4f6fa;
+        background-color: #ffe2ef;
         background-image:
-          radial-gradient(ellipse 68% 55% at 10% 8%, rgba(251, 114, 153, 0.09) 0%, transparent 62%),
-          radial-gradient(ellipse 65% 55% at 90% 10%, rgba(56, 189, 248, 0.09) 0%, transparent 62%),
-          radial-gradient(ellipse 60% 50% at 50% 92%, rgba(167, 139, 250, 0.07) 0%, transparent 60%),
-          linear-gradient(180deg, #f8f9fc 0%, #f1f4f9 100%);
+          radial-gradient(ellipse 76% 85% at 0% 38%, #ff9fc9, transparent 75%),
+          radial-gradient(ellipse 72% 80% at 100% 72%, #ccb4ff, transparent 78%),
+          linear-gradient(125deg, #a8dcff, #ffe2ef 52%, #a8dcff);
       `,
-      accent: '#fb7299',
-      accentSoft: 'rgba(251, 114, 153, 0.16)',
+      accent: 'rgb(193, 52, 123)',
+      accentSoft: 'rgba(193, 52, 123, 0.21)',
     },
     midnight: {
       id: 'midnight',
@@ -1315,36 +1316,36 @@
     glacier: {
       id: 'glacier',
       name: '🧊 冰川银雾',
-      desc: '极简冷调银灰冰透 · VisionOS 质感',
+      desc: '冰湖青蓝 · 银白冰晶冷光',
       dark: false,
-      swatch: 'linear-gradient(135deg, #eef4fb 0%, #e6f4f8 55%, #f4f6f9 100%)',
+      tint: '228, 249, 255',
+      swatch: 'linear-gradient(165deg, #75deda, #daf7ff 48%, #86b8ed)',
       bgCss: `
-        background-color: #f1f5f9;
+        background-color: #daf7ff;
         background-image:
-          radial-gradient(ellipse 66% 52% at 12% 10%, rgba(56, 189, 248, 0.10) 0%, transparent 62%),
-          radial-gradient(ellipse 64% 52% at 88% 12%, rgba(148, 163, 184, 0.11) 0%, transparent 62%),
-          radial-gradient(ellipse 58% 48% at 50% 90%, rgba(99, 102, 241, 0.06) 0%, transparent 60%),
-          linear-gradient(180deg, #f6f9fc 0%, #edf2f7 100%);
+          radial-gradient(ellipse 76% 85% at 0% 38%, #75deda, transparent 75%),
+          radial-gradient(ellipse 72% 80% at 100% 72%, #86b8ed, transparent 78%),
+          linear-gradient(165deg, #9cdfff, #daf7ff 52%, #9cdfff);
       `,
-      accent: '#00aeec',
-      accentSoft: 'rgba(0, 174, 236, 0.16)',
+      accent: 'rgb(14, 112, 161)',
+      accentSoft: 'rgba(14, 112, 161, 0.21)',
     },
     sunset: {
       id: 'sunset',
       name: '🍑 奶油暖光',
-      desc: '柔和米白暖光磨砂 · 久看不刺眼',
+      desc: '杏桃橙霞 · 蜂蜜金与奶油白',
       dark: false,
-      swatch: 'linear-gradient(135deg, #faf3eb 0%, #f9eff2 55%, #f8f5ec 100%)',
+      tint: '255, 246, 222',
+      swatch: 'linear-gradient(35deg, #ffac83, #fff0ca 48%, #ffce71)',
       bgCss: `
-        background-color: #f8f5f0;
+        background-color: #fff0ca;
         background-image:
-          radial-gradient(ellipse 66% 52% at 14% 10%, rgba(251, 146, 60, 0.09) 0%, transparent 62%),
-          radial-gradient(ellipse 64% 52% at 86% 14%, rgba(244, 114, 182, 0.08) 0%, transparent 62%),
-          radial-gradient(ellipse 58% 48% at 50% 90%, rgba(250, 204, 21, 0.07) 0%, transparent 60%),
-          linear-gradient(180deg, #fbf9f5 0%, #f4efe8 100%);
+          radial-gradient(ellipse 76% 85% at 0% 38%, #ffac83, transparent 75%),
+          radial-gradient(ellipse 72% 80% at 100% 72%, #ffce71, transparent 78%),
+          linear-gradient(35deg, #ffb29e, #fff0ca 52%, #ffb29e);
       `,
-      accent: '#f97316',
-      accentSoft: 'rgba(249, 115, 22, 0.16)',
+      accent: 'rgb(184, 86, 22)',
+      accentSoft: 'rgba(184, 86, 22, 0.21)',
     },
     custom: {
       id: 'custom',
@@ -1371,12 +1372,12 @@
 
     isDarkActive(s) {
       if (s.glassPreset === 'custom') return Boolean(s.glassDarkTone);
-      return Boolean((GLASS_PRESETS[s.glassPreset] || GLASS_PRESETS.sakura).dark);
+      return Boolean((GLASS_PRESETS[s.glassPreset] || GLASS_PRESETS[DEFAULT_SETTINGS.glassPreset]).dark);
     },
 
     buildCss(s) {
       if (!s || !s.glassEnabled) return '';
-      const preset = GLASS_PRESETS[s.glassPreset] || GLASS_PRESETS.sakura;
+      const preset = GLASS_PRESETS[s.glassPreset] || GLASS_PRESETS[DEFAULT_SETTINGS.glassPreset];
       const isDark = this.isDarkActive(s);
       const radius = Math.max(8, Math.min(24, Number(s.glassRadius) || 14));
       const smRadius = Math.max(6, Math.round(radius * 0.72));
@@ -1390,24 +1391,25 @@
       const dim = Number(s.glassWallpaperDim ?? DEFAULT_SETTINGS.glassWallpaperDim);
       const wallDim = Math.max(0, Math.min(75, Number.isFinite(dim) ? dim : DEFAULT_SETTINGS.glassWallpaperDim)) / 100;
 
+      const tint = preset.tint || '255, 255, 255';
       const glassBg = isDark
         ? `rgba(18, 22, 34, ${op.toFixed(2)})`
-        : `rgba(255, 255, 255, ${op.toFixed(2)})`;
+        : `rgba(${tint}, ${op.toFixed(2)})`;
       const glassBgNav = isDark
         ? `rgba(16, 20, 31, ${opNav.toFixed(2)})`
-        : `rgba(255, 255, 255, ${opNav.toFixed(2)})`;
+        : `rgba(${tint}, ${opNav.toFixed(2)})`;
       const glassBgStrong = isDark
         ? `rgba(22, 27, 41, ${opStrong.toFixed(2)})`
-        : `rgba(255, 255, 255, ${opStrong.toFixed(2)})`;
+        : `rgba(${tint}, ${opStrong.toFixed(2)})`;
       const glassBgPopup = isDark
         ? `rgba(20, 25, 38, ${opPopup.toFixed(2)})`
-        : `rgba(255, 255, 255, ${opPopup.toFixed(2)})`;
+        : `rgba(${tint}, ${opPopup.toFixed(2)})`;
       const glassBgSoft = isDark
         ? `rgba(255, 255, 255, ${(0.06 + opSoft * 0.06).toFixed(2)})`
-        : `rgba(255, 255, 255, ${opSoft.toFixed(2)})`;
+        : `rgba(${tint}, ${opSoft.toFixed(2)})`;
       const glassBorder = isDark
         ? 'rgba(255, 255, 255, 0.10)'
-        : 'rgba(15, 23, 42, 0.07)';
+        : preset.tint ? preset.accentSoft : 'rgba(15, 23, 42, 0.07)';
       const glassInnerHighlight = isDark
         ? 'inset 0 1px 0 rgba(255, 255, 255, 0.07)'
         : 'inset 0 1px 0 rgba(255, 255, 255, 0.90)';
@@ -3014,6 +3016,145 @@
       return SpeedUtils.clamp(this.activeSpeed);
     },
 
+    listenSession: null,
+
+    attachListenButton(media) {
+      const player = media?.closest?.('.bpx-player-container, #bilibili-player');
+      const anchor = player?.querySelector('.bpx-player-ctrl-playbackrate, .bpx-player-ctrl-volume');
+      const session = this.listenSession;
+      if (session && (session.media !== media || !session.button.isConnected || session.key !== UrlCleaner.getVideoKey())) {
+        this.stopListening(session.media === media);
+      }
+      if (this.listenLayout && (!this.listenLayout.button.isConnected || this.listenLayout.anchor !== anchor)) {
+        this.listenLayout.observer.disconnect();
+        this.listenLayout.button.remove();
+        this.listenLayout = null;
+      }
+      if (!anchor || player.querySelector('.bp-listen')) return;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'bp-listen';
+      button.title = '听视频 · 使用独立音轨';
+      button.textContent = '听视频';
+      button.setAttribute('aria-pressed', 'false');
+      button.onclick = e => {
+        e.stopPropagation();
+        if (this.listenSession) this.stopListening(true);
+        else this.startListening(player, button, this.getMediaElement());
+      };
+      anchor.before(button);
+      // 倍速文字可能在控件内偏上，按实际文本中心对齐，适应全屏和宽屏。
+      const label = anchor.querySelector('.bpx-player-ctrl-playbackrate-result');
+      const center = el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const rect = range.getBoundingClientRect();
+        return rect.height ? rect.top + rect.height / 2 : null;
+      };
+      let offset = 0;
+      const observer = new ResizeObserver(() => {
+        if (!button.isConnected || !anchor.offsetHeight) return;
+        const ref = label || anchor;
+        const font = getComputedStyle(ref);
+        button.style.fontFamily = font.fontFamily;
+        button.style.fontSize = font.fontSize;
+        button.style.fontWeight = font.fontWeight;
+        button.style.height = anchor.offsetHeight + 'px';
+        const box = anchor.getBoundingClientRect();
+        const target = (label && center(label)) ?? (box.top + box.height / 2);
+        const actual = center(button);
+        if (actual === null) return;
+        offset = Math.round(offset + target - actual);
+        button.style.translate = '0 ' + offset + 'px';
+      });
+      observer.observe(anchor);
+      observer.observe(button);
+      if (label) observer.observe(label);
+      this.listenLayout = { button, anchor, observer };
+    },
+
+    stopListening(restore) {
+      const session = this.listenSession;
+      if (!session) return;
+      this.listenSession = null;
+      const { media, button, audio, panel, events, key, active } = session;
+      events.abort();
+      button.textContent = '听视频';
+      button.setAttribute('aria-pressed', 'false');
+      const time = audio.currentTime;
+      const resume = !audio.paused || session.starting;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      panel.remove();
+      if (restore && active && media.isConnected && key === UrlCleaner.getVideoKey()) {
+        if (Number.isFinite(time)) media.currentTime = time;
+        if (resume && media.paused) media.play()?.catch(() => UIManager.toast('请点击播放继续观看', 'info'));
+      }
+    },
+
+    async startListening(player, button, media) {
+      if (!media || !player.contains(media)) return;
+      const audio = document.createElement('audio');
+      const panel = document.createElement('div');
+      const events = new AbortController();
+      const options = { signal: events.signal };
+      const session = { media, button, audio, panel, events, key: UrlCleaner.getVideoKey() };
+      this.listenSession = session;
+      button.textContent = '取消';
+      const current = () => this.listenSession === session && media.isConnected && session.key === UrlCleaner.getVideoKey();
+      const fail = () => {
+        if (!current()) return;
+        if (session.active && audio.error) session.starting = session.playing;
+        this.stopListening(true);
+        UIManager.toast('独立音轨不可用，已返回视频', 'warn');
+      };
+      try {
+        const data = await MediaDownloader.resolveCurrentVideo();
+        if (!current()) return;
+        const track = data?.audios.find(a => a.ext === 'm4a' && a.id !== 30250);
+        if (!track?.urls.length) return fail();
+        panel.className = 'bp-listen-panel';
+        panel.innerHTML = '<strong>正在听视频</strong><span>使用下方音频控件调整进度 · 点「看视频」返回</span>';
+        audio.controls = true;
+        panel.append(audio);
+        for (const type of ['click', 'dblclick', 'keydown', 'pointerdown']) {
+          panel.addEventListener(type, e => e.stopPropagation());
+        }
+        const sync = () => {
+          audio.playbackRate = media.playbackRate;
+          audio.volume = media.volume;
+          audio.muted = media.muted;
+        };
+        const timeout = setTimeout(fail, 15000);
+        events.signal.addEventListener('abort', () => clearTimeout(timeout));
+        audio.addEventListener('error', fail, options);
+        audio.addEventListener('loadedmetadata', async () => {
+          if (!current()) return;
+          try {
+            sync();
+            audio.currentTime = media.currentTime;
+            session.starting = !media.paused;
+            session.active = true;
+            media.pause();
+            (player.querySelector('.bpx-player-video-area') || player).append(panel);
+            button.textContent = '看视频';
+            button.setAttribute('aria-pressed', 'true');
+            media.addEventListener('play', () => this.stopListening(true), options);
+            media.addEventListener('ratechange', sync, options);
+            media.addEventListener('volumechange', sync, options);
+            media.addEventListener('seeking', () => { audio.currentTime = media.currentTime; }, options);
+            audio.addEventListener('play', () => { session.playing = true; }, options);
+            audio.addEventListener('pause', () => { if (!audio.error) session.playing = false; }, options);
+            if (session.starting) await audio.play();
+            session.starting = false;
+            clearTimeout(timeout);
+          } catch { fail(); }
+        }, { ...options, once: true });
+        audio.src = track.urls[0];
+      } catch { fail(); }
+    },
+
     tickAttach() {
       if (window.location.href !== this.lastUrl) {
         this.lastUrl = window.location.href;
@@ -3028,6 +3169,7 @@
       // 注入原生倍速菜单
       const settings = Store.getSettings();
       this.injectNativeRateMenu(settings);
+      this.attachListenButton(media);
 
       // 维持当前目标倍速（防止 B 站内部偶发回退到 1.0）
       if (media && !this.isSprinting) {
@@ -3662,6 +3804,7 @@
           dismissNotices();
           const settings = Store.getSettings();
           this.injectNativeRateMenu(settings);
+      this.attachListenButton(media);
           if (settings.autoCloseLoginModal) {
             PageEnhancer.dismissLoginModal();
           }
@@ -4410,13 +4553,50 @@
 
     apply() {
       const s = Store.getSettings();
-      const rules = [];
+      const rules = [`
+        button.bp-listen {
+          display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+          flex: none; align-self: center; margin: 0; padding: 0 6px; border: 0;
+          cursor: pointer; color: white; background: transparent; font: inherit; line-height: 1;
+          white-space: nowrap; text-shadow: 0 1px 3px #000;
+        }
+        .bp-listen:hover, .bp-listen[aria-pressed="true"] { color: #62dcff; }
+        .bp-listen-panel {
+          position: absolute; inset: 0; z-index: 100; pointer-events: none;
+          display: flex; flex-direction: column; align-items: center; justify-content: center;
+          gap: 14px; background: radial-gradient(ellipse at top, #253659, #0c1020 80%);
+          color: #ced8ee; font: 13px system-ui;
+        }
+        .bp-listen-panel strong { color: white; font-size: 22px; }
+        .bp-listen-panel audio { display: block !important; pointer-events: auto; width: min(80%, 480px); }
+        .bpx-player-video-area:has(> .bp-listen-panel) .bpx-player-control-wrap { z-index: 101; }
+      `];
       if (s.injectNativeRateMenu) {
         rules.push('.bpx-player-ctrl-playbackrate-menu { max-height: 360px !important; overflow-y: auto !important; scrollbar-width: thin; }');
       }
 
+      if (s.hideHomeCarousel) {
+        // 首页轮播占两行两列，原站按卡片序号留白，并在窄屏隐藏末尾推荐。
+        const grid = '.recommended-container_floor-aside > .container';
+        const excludeAds = s.hideHomeAds
+          ? ':not(.ad-report,.video-card-ad-small,.vcd):not(:has(.bili-video-card__info--ad,.video-card-ad-small,.ad-report,.vcd))'
+          : '';
+        rules.push(`
+          ${grid} > .recommended-swipe {
+            display: none !important;
+          }
+          ${grid} > :is(.feed-card,.bili-video-card,.floor-single-card) {
+            margin-top: 0 !important;
+          }
+          ${grid} > .feed-card${excludeAds} {
+            display: block !important;
+          }
+        `);
+      }
+
       if (s.hideHomeAds) {
         rules.push(`
+          .palette-button-wrap .fixed-card:has(.btn-ad, .pop-ad),
           .feed-card:has(.bili-video-card__info--ad),
           .bili-video-card:has(.bili-video-card__info--ad),
           .bili-feed-card:has(.bili-video-card__info--ad),
@@ -4513,12 +4693,50 @@
   // ============================================================================
   // 9. Shadow DOM 玻璃态控制面板 UI (完全样式隔离，零污染 B 站页面)
   // ============================================================================
+  const PROJECT_URL = 'https://github.com/Daynight2U/bilipulse-userscript';
+  const Discovery = {
+    groups: [
+      ['自然', '潮间带生物', '城市观鸟', '真菌延时摄影', '鲸落生态'],
+      ['工程', '盾构机原理', '机械表拆解', '古桥营造', '芯片光刻'],
+      ['人文', '敦煌壁画修复', '方言田野调查', '古地图史', '海上丝绸之路'],
+      ['艺术', '定格动画幕后', '木刻版画', '电影拟音', '敦煌乐器复原'],
+      ['生活', '旧家具翻新', '阳台堆肥', '面包发酵实验', '自行车维修'],
+      ['科学', '引力波探测', '云室实验', '冰芯气候', '拓扑学入门'],
+      ['运动', '攀岩读线', '帆船逆风航行', '飞盘战术', '定向越野'],
+      ['职业', '灯塔守护人', '野生动物救助员', '调律师日常', '列车检修员']
+    ],
+    batch: [],
+    refresh() {
+      const pool = this.groups.slice();
+      const previous = this.batch.map(item => item.topic);
+      this.batch = Array.from({ length: 4 }, () => {
+        const [category, ...topics] = pool.splice(Math.floor(Math.random() * pool.length), 1)[0];
+        const choices = topics.filter(topic => !previous.includes(topic));
+        return { category, topic: choices[Math.floor(Math.random() * choices.length)] };
+      });
+    },
+    usage() {
+      return GM_getValue('bp_local_usage', { days: 0, opens: 0, searches: 0 });
+    },
+    record(key) {
+      const stats = this.usage();
+      const day = new Date().toDateString();
+      if (stats.last !== day) {
+        stats.days++;
+        stats.last = day;
+      }
+      stats[key]++;
+      GM_setValue('bp_local_usage', stats);
+      return stats;
+    },
+  };
+
   const UIManager = {
     host: null,
     shadow: null,
     drawerOpen: false,
     activeTab: 'accounts', // 'accounts' | 'speed' | 'download' | 'beauty' | 'more'
-    moreSubTab: 'lab', // 'lab' | 'settings'
+    moreSubTab: 'lab', // 'lab' | 'settings' | 'discover'
     qrViewOpen: false,
     manualImportOpen: false,
     editingAliasUid: null,
@@ -4552,6 +4770,10 @@
       // 注册油猴扩展菜单入口
       if (typeof GM_registerMenuCommand === 'function') {
         GM_registerMenuCommand('🚀 打开 BiliPulse 控制面板 (Alt+B)', () => this.openDrawerTab('accounts'));
+        GM_registerMenuCommand('🧭 破茧探索', () => {
+          this.moreSubTab = 'discover';
+          this.openDrawerTab('more');
+        });
         GM_registerMenuCommand('👥 快速切换账号 (Alt+Q)', () => this.openDrawerTab('accounts'));
         GM_registerMenuCommand('⬇️ 下载当前音视频 (Alt+D)', () => this.openDrawerTab('download'));
         GM_registerMenuCommand('✨ 圆角毛玻璃美化包', () => this.openDrawerTab('beauty'));
@@ -5577,9 +5799,31 @@
         this.qrViewOpen = false;
       }
       this.activeTab = tab;
+      const opening = !this.drawerOpen;
       this.drawerOpen = true;
       this.shadow.getElementById('bp-drawer').classList.add('open');
+      const stats = opening ? Discovery.record('opens') : null;
       this.renderActiveTab();
+      if (stats?.days >= 3 && !document.fullscreenElement && document.visibilityState === 'visible'
+          && !GM_getValue('bp_star_prompt_seen', false)) {
+        this.showStarPrompt();
+      }
+    },
+
+    showStarPrompt() {
+      const dialog = document.createElement('dialog');
+      dialog.style.cssText = 'pointer-events:auto;background:#192237;color:white;border:1px solid #44506a;border-radius:16px;padding:22px;max-width:min(320px,80vw);font:14px/1.7 system-ui';
+      dialog.setAttribute('aria-label', '支持 BiliPulse');
+      dialog.innerHTML = `
+        <strong style="font-size:17px">喜欢 BiliPulse 吗？</strong>
+        <p>如果它帮到了你，欢迎去 GitHub 点一颗 Star。这个提示只出现一次。</p>
+        <button class="bp-btn" autofocus>不用了</button>
+        <a class="bp-btn" style="background:#036998;text-decoration:none" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer">去 GitHub ⭐</a>`;
+      dialog.querySelectorAll('button,a').forEach(el => el.onclick = () => dialog.close());
+      dialog.addEventListener('close', () => dialog.remove(), { once: true });
+      this.shadow.appendChild(dialog);
+      dialog.showModal();
+      GM_setValue('bp_star_prompt_seen', true);
     },
 
     closeDrawer() {
@@ -6381,7 +6625,7 @@
             ${presets
               .map(
                 (p) => `
-              <button class="bp-preset-card ${s.glassPreset === p.id ? 'active' : ''}" data-preset="${p.id}">
+              <button style="${s.glassPreset === p.id ? `border-color:${p.accent};background:${p.accentSoft}` : ''}" class="bp-preset-card ${s.glassPreset === p.id ? 'active' : ''}" data-preset="${p.id}">
                 <div class="bp-preset-swatch" style="background:${p.swatch};"></div>
                 <div style="min-width:0;">
                   <div class="bp-preset-name">${p.name}</div>
@@ -6481,7 +6725,7 @@
       body.querySelector('#bp-glass-reset')?.addEventListener('click', () => {
         Store.saveSettings({
           glassEnabled: true,
-          glassPreset: 'sakura',
+          glassPreset: DEFAULT_SETTINGS.glassPreset,
           glassDarkTone: false,
           glassRadius: 14,
           glassBlur: 20,
@@ -6577,9 +6821,10 @@
           <button class="bp-seg-btn ${this.moreSubTab === 'lab' ? 'active' : ''}" data-sub="lab">🎬 放映室工具</button>
           <button class="bp-seg-btn ${this.moreSubTab === 'settings' ? 'active' : ''}" data-sub="settings">⚙️ 增强与净化</button>
         </div>
+        <button class="bp-btn" style="width:100%;margin-bottom:10px" data-sub="discover">🧭 破茧探索 · 本机统计</button>
         <div id="bp-more-slot"></div>
       `;
-      body.querySelectorAll('.bp-seg-btn').forEach((btn) => {
+      body.querySelectorAll('[data-sub]').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.moreSubTab = btn.dataset.sub;
           this.renderMoreTab(body);
@@ -6587,7 +6832,45 @@
       });
       const slot = body.querySelector('#bp-more-slot');
       if (this.moreSubTab === 'lab') this.renderLabTab(slot);
+      else if (this.moreSubTab === 'discover') this.renderDiscovery(slot);
       else this.renderSettingsTab(slot);
+    },
+
+    renderDiscovery(slot) {
+      if (!Discovery.batch.length) Discovery.refresh();
+      slot.innerHTML = `
+        <div class="bp-card">
+          <div class="bp-card-title">换个领域看看 <button class="bp-btn" id="bp-shuffle">换一批</button></div>
+          <p>从本地题库随机抽取，点击到 B 站搜索。搜索结果仍由 B 站排序。</p>
+          ${Discovery.batch.map(({ category, topic }) => `
+            <a class="bp-btn" style="display:flex;justify-content:space-between;margin:7px 0;text-decoration:none"
+               href="https://search.bilibili.com/all?keyword=${encodeURIComponent(topic)}" target="_blank" rel="noopener noreferrer">
+              <span>${category} · ${topic}</span> ↗
+            </a>`).join('')}
+        </div>
+        <div class="bp-card">
+          <div class="bp-card-title">本机统计 <button class="bp-btn" id="bp-clear-counts">清零</button></div>
+          <p id="bp-counts"></p>
+          <p>仅统计面板使用情况，不上传，不区分账号。</p>
+          <a class="bp-btn" id="bp-star" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer">⭐ 在 GitHub 支持项目</a>
+        </div>`;
+      const update = () => {
+        const { days, opens, searches } = Discovery.usage();
+        slot.querySelector('#bp-counts').textContent = `使用 ${days} 天 · 打开面板 ${opens} 次 · 探索点击 ${searches} 次`;
+      };
+      update();
+      slot.querySelector('#bp-shuffle').onclick = () => {
+        Discovery.refresh();
+        this.renderDiscovery(slot);
+      };
+      slot.querySelectorAll('a:not(#bp-star)').forEach(link => {
+        link.onclick = () => { Discovery.record('searches'); update(); };
+      });
+      slot.querySelector('#bp-clear-counts').onclick = () => {
+        GM_deleteValue('bp_local_usage');
+        update();
+      };
+      slot.querySelector('#bp-star').onclick = () => GM_setValue('bp_star_prompt_seen', true);
     },
 
     // ---------- 子视图: 放映室工具箱 ----------
@@ -6830,7 +7113,8 @@
 
         <div class="bp-card">
           <div class="bp-card-title"><span>🧹 页面纯净模式</span></div>
-          ${toggleRow('bp-set-home-ads', '屏蔽首页推广广告卡片', '隐藏信息流中带广告标识的推广内容', s.hideHomeAds)}
+          ${toggleRow('bp-set-home-carousel', '隐藏首页大轮播', '用原生推荐视频填满左侧空间，保留顶部横幅和换一换', s.hideHomeCarousel)}
+          ${toggleRow('bp-set-home-ads', '屏蔽首页推广', '隐藏信息流广告卡片和右侧工具栏的活动浮标', s.hideHomeAds)}
           ${toggleRow('bp-set-right-promo', '隐藏播放页右侧活动/推广横幅', '专注评论区与推荐视频', s.hideRightPromo)}
           ${toggleRow('bp-set-dl-tip', '隐藏下载客户端提示条', '清理顶栏和底部诱导下载弹窗', s.hideDownloadTip)}
           ${toggleRow('bp-set-end-overlay', '屏蔽播完遮挡推荐弹窗', '片尾不弹出推荐浮层挡画面', s.hideEndOverlay)}
@@ -6872,6 +7156,7 @@
         PlayerEngine.injectNativeRateMenu();
       });
       bindToggle('bp-set-dock', 'autoDockPill', () => this.updatePill());
+      bindToggle('bp-set-home-carousel', 'hideHomeCarousel', () => PageEnhancer.apply());
       bindToggle('bp-set-home-ads', 'hideHomeAds', () => PageEnhancer.apply());
       bindToggle('bp-set-right-promo', 'hideRightPromo', () => PageEnhancer.apply());
       bindToggle('bp-set-dl-tip', 'hideDownloadTip', () => PageEnhancer.apply());
@@ -6948,7 +7233,7 @@
     globalThis.__BILIPULSE_TEST_HOOK__({
       QRCodeEngine, CookieParser, SpeedUtils, UrlCleaner, WbiSigner, Fmp4Muxer, ThemePack,
       GLASS_PRESETS, formatTime, DEFAULT_SETTINGS, STORAGE_KEYS, AccountManager, Store,
-      UIManager, MediaDownloader, PlayerEngine,
+      UIManager, MediaDownloader, PlayerEngine, Discovery,
     });
     return;
   }

@@ -16,7 +16,7 @@ describe('P · Chromium 播放器最小页面', () => {
     const items = [2, 1.5, 1.25, 1, 0.75, 0.5].map(x =>
       '<li class="bpx-player-ctrl-playbackrate-menu-item" data-value="' + x + '">' + x + '</li>').join('');
     const html = '<!doctype html><html><body><div id="bilibili-player"><video></video>' +
-      '<span class="bpx-player-ctrl-playbackrate-result">倍速</span>' +
+      '<div style="display:flex;align-items:center"><div class="bpx-player-ctrl-playbackrate" style="height:48px;font:600 14px/34px sans-serif"><span class="bpx-player-ctrl-playbackrate-result">倍速</span></div></div>' +
       '<ul class="bpx-player-ctrl-playbackrate-menu">' + items + '</ul></div></body></html>';
     await page.route('**/*', r => r.request().isNavigationRequest()
       ? r.fulfill({ contentType: 'text/html; charset=utf-8', body: html }) : r.abort());
@@ -31,10 +31,65 @@ describe('P · Chromium 播放器最小页面', () => {
       const label = document.querySelector('.bpx-player-ctrl-playbackrate-result');
       new MutationObserver(ms => { labelChanges += ms.length; }).observe(label, { childList: true });
     });
-    await page.addScriptTag({ content: source });
+    await page.addScriptTag({ content: source.replace('    bootstrap();', '    window.testDownloader = MediaDownloader; bootstrap();') });
     await page.waitForSelector('[data-bp-custom]', { state: 'attached', timeout: 5000 });
     await page.waitForTimeout(250);
   });
+  async function checkListenAlignment() {
+    const delta = await page.evaluate(() => {
+      const center = selector => {
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector(selector));
+        const rect = range.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      };
+      return Math.abs(center('.bp-listen') - center('.bpx-player-ctrl-playbackrate-result'));
+    });
+    assert.ok(delta <= 1, '听视频与倍速文字中心偏差 ' + delta + 'px');
+  }
+  test('听视频 · 原栏唯一入口、独立音轨播放、切回恢复进度', async () => {
+    await page.evaluate(async () => {
+      const bytes = new Uint8Array(44 + 80000);
+      const header = new DataView(bytes.buffer);
+      const tag = (i, text) => bytes.set(new TextEncoder().encode(text), i);
+      tag(0, 'RIFF'); tag(8, 'WAVEfmt '); tag(36, 'data');
+      for (const [i, n] of [[4, bytes.length - 8], [16, 16], [24, 8000], [28, 8000], [40, 80000]]) header.setUint32(i, n, true);
+      bytes[20] = bytes[22] = bytes[32] = 1;
+      bytes[34] = 8;
+      bytes.fill(128, 44);
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+      const video = document.querySelector('video');
+      video.src = url;
+      video.muted = true;
+      await video.play();
+      video.currentTime = 2;
+      window.savedResolve = testDownloader.resolveCurrentVideo;
+      testDownloader.resolveCurrentVideo = async () => ({ audios: [{ ext: 'm4a', urls: [url] }] });
+    });
+    const btn = page.locator('.bp-listen');
+    assert.equal(await btn.count(), 1);
+    await checkListenAlignment();
+    await btn.click();
+    await page.waitForFunction(() => {
+      const a = document.querySelector('.bp-listen-panel audio');
+      return a && !a.paused && a.currentTime >= 2 && document.querySelector('video').paused;
+    }, null, { timeout: 3000 });
+    await checkListenAlignment();
+    await page.evaluate(() => { document.querySelector('audio').currentTime = 5; });
+    await btn.click();
+    assert.equal(await page.locator('.bp-listen-panel').count(), 0);
+    assert.ok(await page.evaluate(() => {
+      const v = document.querySelector('video');
+      const ok = v.currentTime >= 5 && !v.paused;
+      v.pause();
+      URL.revokeObjectURL(v.src);
+      v.removeAttribute('src');
+      v.load();
+      testDownloader.resolveCurrentVideo = window.savedResolve;
+      return ok;
+    }));
+  });
+
   test('P1 · 闲置时不持续重写倍速标签', async t => {
     const stats = await page.evaluate(async () => {
       const before = labelChanges, reads = readCount;

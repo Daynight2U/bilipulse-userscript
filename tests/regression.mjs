@@ -376,3 +376,53 @@ test('U1 · 自定义壁纸遮罩调到 0% 时没有 22% 的默认遮罩', () =>
   assert.ok(css.includes('https://test.invalid/bg.jpg'));
   assert.equal(/linear-gradient\(rgba\(0, 0, 0, 0\.22\)/.test(css), false, '遮罩设为 0% 但输出仍为 22%');
 });
+
+test('破茧 · 每批四个领域，相邻两批话题不重复', () => {
+  const { Discovery } = setup().ctx.api;
+  for (let i = 0; i < 50; i++) {
+    const prev = Discovery.batch.map(item => item.topic);
+    Discovery.refresh();
+    assert.equal(new Set(Discovery.batch.map(item => item.category)).size, 4);
+    assert.ok(Discovery.batch.every(item => !prev.includes(item.topic)));
+  }
+});
+
+test('Star · 同日去重，第三天全屏延后，退出全屏仅提示一次', () => {
+  const { ctx } = setup();
+  const ui = ctx.api.UIManager;
+  let shown = 0;
+  ctx.document.visibilityState = 'visible';
+  ctx.document.createElement = () => ({
+    style: {}, setAttribute() {}, querySelectorAll: () => [], addEventListener() {},
+    showModal() { shown++; },
+  });
+  ui.shadow = { getElementById: () => ({ classList: { add() {} } }), appendChild() {} };
+  ui.renderActiveTab = () => {};
+  const open = () => { ui.drawerOpen = false; ui.openDrawerTab(); };
+  open();
+  open();
+  assert.equal(ctx.api.Discovery.usage().days, 1);
+  ctx.GM_setValue('bp_local_usage', { days: 2, opens: 3, searches: 0, last: 'yesterday' });
+  ctx.document.fullscreenElement = {};
+  open();
+  assert.equal(shown, 0);
+  ctx.document.fullscreenElement = null;
+  open();
+  open();
+  assert.equal(shown, 1);
+});
+
+test('主题 · 新安装默认极夜，浅色卡片各自着色并保留已选预设', () => {
+  const { ctx, store } = setup();
+  assert.equal(store.getSettings().glassEnabled, true);
+  assert.equal(store.getSettings().glassPreset, 'midnight');
+  const cards = new Set();
+  for (const glassPreset of ['sakura', 'glacier', 'sunset']) {
+    store.saveSettings({ glassPreset });
+    const settings = store.getSettings();
+    assert.equal(settings.glassPreset, glassPreset);
+    const css = ctx.api.ThemePack.buildCss(settings);
+    cards.add(css.match(/--bp-glass-bg: ([^;]+)/)[1]);
+  }
+  assert.equal(cards.size, 3);
+});
