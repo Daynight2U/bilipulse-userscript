@@ -716,12 +716,22 @@
       }
     },
 
-    // 鼠标悬停播放器画面滚轮直接调音量
+    isFullscreenMode(target = null) {
+      if (document.fullscreenElement || document.webkitFullscreenElement) return true;
+      const container =
+        (typeof target?.closest === 'function' && target.closest('.bpx-player-container')) ||
+        this.getPlayerContainer();
+      const screen = container?.getAttribute?.('data-screen') || '';
+      return screen === 'full' || screen === 'web';
+    },
+
+    // 鼠标悬停播放器画面滚轮直接调音量（默认仅在全屏/网页全屏下生效，普通/宽屏正常下滑看评论区）
     installWheelVolume() {
       document.addEventListener(
         'wheel',
         (e) => {
-          if (!Store.getSettings().wheelVolume) return;
+          const s = Store.getSettings();
+          if (!s.wheelVolume) return;
           if (e.ctrlKey || e.metaKey || e.altKey || Math.abs(e.deltaY) < 4) return;
           const target = e.target;
           if (!target || typeof target.closest !== 'function') return;
@@ -729,9 +739,11 @@
           if (target.closest('.bpx-player-ctrl-playbackrate-menu, .bpx-player-ctrl-quality-menu, .bpx-player-ctrl-setting-box, .bpx-player-dm-setting-box, .bp-listen-panel')) {
             return;
           }
+          if (s.wheelVolumeFullOnly !== false && !this.isFullscreenMode(target)) return;
           const media = this.getMediaElement();
           if (!media || typeof media.volume !== 'number') return;
           e.preventDefault();
+          e.stopPropagation();
           const step = e.deltaY < 0 ? 0.05 : -0.05;
           const nextVol = Math.round(Math.max(0, Math.min(1, media.volume + step)) * 100) / 100;
           if (nextVol > 0 && media.muted) media.muted = false;

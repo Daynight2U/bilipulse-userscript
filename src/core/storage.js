@@ -114,7 +114,7 @@
     exportAllConfig() {
       return {
         app: APP_NAME,
-        version: '1.6.2',
+        version: '1.7.0',
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
         videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},

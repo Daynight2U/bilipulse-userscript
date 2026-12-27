@@ -10,9 +10,16 @@
     AccountManager.onStateChange = () => UIManager.refreshAll();
     PlayerEngine.onSpeedChange = () => UIManager.updatePill();
     PlayerEngine.onVideoContextChange = () => {
-      // 路由切换时清理旧视频的解析缓存
+      // 路由切换时清理旧视频的解析缓存；仅在切换至不同稿件/合集时重置批量队列
       if (MediaDownloader.resolvedKey !== UrlCleaner.getVideoKey()) {
         MediaDownloader.resetResolution();
+      }
+      if (
+        !MediaDownloader.batch.running &&
+        MediaDownloader.batch.catalogRootKey &&
+        MediaDownloader.batch.catalogRootKey !== MediaDownloader.getBatchRootKey()
+      ) {
+        MediaDownloader.resetBatchCatalog();
       }
       if (SubtitleEngine.key !== UrlCleaner.getVideoKey()) {
         SubtitleEngine.reset();

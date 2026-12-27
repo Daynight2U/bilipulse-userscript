@@ -73,6 +73,7 @@
     autoScreenMode: 'none', // 'none' | 'wide' | 'web'
     autoBestQuality: false, // 打开视频自动选择当前账号可用的最高画质
     wheelVolume: true, // 鼠标悬停播放器滚轮直接调节音量
+    wheelVolumeFullOnly: true, // 默认仅在全屏/网页全屏下滚轮调音量，普通/宽屏不阻断下滑看评论区
     hideHomeAds: true,
     hideHomeCarousel: true,
     hideRightPromo: true,

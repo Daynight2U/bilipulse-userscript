@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.6.2
+// @version      1.7.0
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（本地扫码添号永不互踢、静默/保进度切、防误退）、0.1x~16x自由倍速与UP主独立记忆、高清视频与纯音频无损下载（WBI签名+Worker后台fMP4合并+分块续传+流式直写）、5套圆角毛玻璃美化、画中画、自定义快捷键冲突检测、首页/搜索关键词与UP主屏蔽、字幕搜索与听视频。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC downloader with Worker fMP4 muxer & chunked Range resume, glassmorphism themes, PiP, custom hotkeys, keyword/UP filter & subtitle search.
 // @author       Daynight2U
@@ -120,6 +120,7 @@
     autoScreenMode: 'none', // 'none' | 'wide' | 'web'
     autoBestQuality: false, // 打开视频自动选择当前账号可用的最高画质
     wheelVolume: true, // 鼠标悬停播放器滚轮直接调节音量
+    wheelVolumeFullOnly: true, // 默认仅在全屏/网页全屏下滚轮调音量，普通/宽屏不阻断下滑看评论区
     hideHomeAds: true,
     hideHomeCarousel: true,
     hideRightPromo: true,
@@ -1785,7 +1786,7 @@
     exportAllConfig() {
       return {
         app: APP_NAME,
-        version: '1.6.2',
+        version: '1.7.0',
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
         videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
@@ -4497,12 +4498,22 @@
       }
     },
 
-    // 鼠标悬停播放器画面滚轮直接调音量
+    isFullscreenMode(target = null) {
+      if (document.fullscreenElement || document.webkitFullscreenElement) return true;
+      const container =
+        (typeof target?.closest === 'function' && target.closest('.bpx-player-container')) ||
+        this.getPlayerContainer();
+      const screen = container?.getAttribute?.('data-screen') || '';
+      return screen === 'full' || screen === 'web';
+    },
+
+    // 鼠标悬停播放器画面滚轮直接调音量（默认仅在全屏/网页全屏下生效，普通/宽屏正常下滑看评论区）
     installWheelVolume() {
       document.addEventListener(
         'wheel',
         (e) => {
-          if (!Store.getSettings().wheelVolume) return;
+          const s = Store.getSettings();
+          if (!s.wheelVolume) return;
           if (e.ctrlKey || e.metaKey || e.altKey || Math.abs(e.deltaY) < 4) return;
           const target = e.target;
           if (!target || typeof target.closest !== 'function') return;
@@ -4510,9 +4521,11 @@
           if (target.closest('.bpx-player-ctrl-playbackrate-menu, .bpx-player-ctrl-quality-menu, .bpx-player-ctrl-setting-box, .bpx-player-dm-setting-box, .bp-listen-panel')) {
             return;
           }
+          if (s.wheelVolumeFullOnly !== false && !this.isFullscreenMode(target)) return;
           const media = this.getMediaElement();
           if (!media || typeof media.volume !== 'number') return;
           e.preventDefault();
+          e.stopPropagation();
           const step = e.deltaY < 0 ? 0.05 : -0.05;
           const nextVol = Math.round(Math.max(0, Math.min(1, media.volume + step)) * 100) / 100;
           if (nextVol > 0 && media.muted) media.muted = false;
@@ -4930,6 +4943,27 @@
     CHUNK_THRESHOLD_BYTES: 24 * 1024 * 1024,
     CHUNK_SIZE_BYTES: 8 * 1024 * 1024,
     MAX_CHUNK_RETRIES: 3,
+    BATCH_COOLDOWN_MS: 900,
+    pendingBatchResolve: null,
+
+    // 多 P / 合集 / 番剧 / 播单批量下载队列状态
+    batch: {
+      catalogRootKey: '',
+      loading: false,
+      loadError: '',
+      groups: [],
+      activeGroupKey: '',
+      selectedIds: new Set(),
+      mode: 'merged', // 'merged' | 'audio' | 'video'
+      targetQn: 'best', // 'best' | '120' | '116' | '112' | '80' | '64' | '32'
+      audioPref: '192k', // '192k' | 'best' | '132k'
+      running: false,
+      doneCount: 0,
+      failCount: 0,
+      totalCount: 0,
+      currentItemId: '',
+      itemStates: {},
+    },
 
     // 下载任务进度状态
     task: {
@@ -4988,6 +5022,87 @@
       return this.wbiCache;
     },
 
+    parsePlayStreams(meta, { dash, directMp4 }) {
+      // 整理视频流（按清晰度降序，同清晰度优先 AVC/H.264 便于全平台兼容）
+      const durationSec = Number(dash?.duration || meta?.duration || 0);
+      const rawVideos = Array.isArray(dash?.video) ? dash.video : [];
+      const videos = rawVideos
+        .map((v) => {
+          const codec = this.CODEC_LABELS[v.codecid] || (v.codecs || '').split('.')[0] || 'Video';
+          const qnName = this.QN_LABELS[v.id] || `${v.height || ''}P`;
+          const mbps = v.bandwidth ? `${(v.bandwidth / 1000000).toFixed(1)}M` : '';
+          const estimatedBytes = v.bandwidth && durationSec > 0 ? Math.round((v.bandwidth * durationSec) / 8) : 0;
+          const sizeTag = estimatedBytes > 0 ? ` ~${this.formatBytes(estimatedBytes)}` : '';
+          const urls = [v.baseUrl || v.base_url, ...(v.backupUrl || v.backup_url || [])].filter(Boolean);
+          return {
+            id: v.id,
+            codecid: v.codecid,
+            width: v.width || 0,
+            height: v.height || 0,
+            fps: v.frameRate || v.frame_rate || '',
+            bandwidth: v.bandwidth || 0,
+            estimatedBytes,
+            codec,
+            qnName,
+            label: `${qnName} · ${codec}${mbps ? ` (${mbps})` : ''}${sizeTag}`,
+            urls,
+          };
+        })
+        .filter((v) => v.urls.length > 0)
+        .sort((a, b) => {
+          if (b.id !== a.id) return b.id - a.id;
+          // 同画质优先 AVC (7) -> HEVC (12) -> AV1 (13)
+          const order = { 7: 0, 12: 1, 13: 2 };
+          return (order[a.codecid] ?? 9) - (order[b.codecid] ?? 9);
+        });
+
+      // 整理音频流（合并常规 audio、flac、dolby）
+      const rawAudios = [];
+      if (dash?.flac?.audio) rawAudios.push(dash.flac.audio);
+      if (Array.isArray(dash?.dolby?.audio)) rawAudios.push(...dash.dolby.audio);
+      if (Array.isArray(dash?.audio)) rawAudios.push(...dash.audio);
+
+      const audioSeen = new Set();
+      const audios = rawAudios
+        .filter((a) => a && (a.baseUrl || a.base_url))
+        .map((a) => {
+          const info = this.AUDIO_LABELS[a.id] || {
+            label: a.bandwidth ? `${Math.round(a.bandwidth / 1000)}K 音频` : '标准音频',
+            ext: 'm4a',
+          };
+          const estimatedBytes = a.bandwidth && durationSec > 0 ? Math.round((a.bandwidth * durationSec) / 8) : 0;
+          const sizeTag = estimatedBytes > 0 ? ` ~${this.formatBytes(estimatedBytes)}` : '';
+          const urls = [a.baseUrl || a.base_url, ...(a.backupUrl || a.backup_url || [])].filter(Boolean);
+          return {
+            id: a.id,
+            bandwidth: a.bandwidth || 0,
+            estimatedBytes,
+            ext: info.ext,
+            label: `${info.label} (.${info.ext.toUpperCase()})${sizeTag}`,
+            urls,
+          };
+        })
+        .filter((a) => {
+          const k = `${a.id}_${a.bandwidth}`;
+          if (audioSeen.has(k)) return false;
+          audioSeen.add(k);
+          return true;
+        })
+        .sort((a, b) => b.bandwidth - a.bandwidth);
+
+      if (!videos.length && !audios.length && !directMp4) {
+        throw new Error('当前分集没有可用的音视频流，请检查登录状态或重试');
+      }
+
+      return {
+        meta,
+        videos,
+        audios,
+        directMp4,
+        duration: dash?.duration || meta?.duration || 0,
+      };
+    },
+
     async resolveCurrentVideo({ force = false } = {}) {
       const key = UrlCleaner.getVideoKey();
       if (!force && this.resolvedKey === key && this.resolvedData) {
@@ -5010,91 +5125,16 @@
           throw new Error('当前页面不是可解析的视频或番剧播放页');
         }
 
-        const { dash, directMp4 } = await this.fetchPlayStreams(meta);
+        const streams = await this.fetchPlayStreams(meta);
         if (!isCurrent()) return null;
 
-        // 整理视频流（按清晰度降序，同清晰度优先 AVC/H.264 便于全平台兼容）
-        const durationSec = Number(dash?.duration || meta.duration || 0);
-        const rawVideos = Array.isArray(dash?.video) ? dash.video : [];
-        const videos = rawVideos
-          .map((v) => {
-            const codec = this.CODEC_LABELS[v.codecid] || (v.codecs || '').split('.')[0] || 'Video';
-            const qnName = this.QN_LABELS[v.id] || `${v.height || ''}P`;
-            const mbps = v.bandwidth ? `${(v.bandwidth / 1000000).toFixed(1)}M` : '';
-            const estimatedBytes = v.bandwidth && durationSec > 0 ? Math.round((v.bandwidth * durationSec) / 8) : 0;
-            const sizeTag = estimatedBytes > 0 ? ` ~${this.formatBytes(estimatedBytes)}` : '';
-            const urls = [v.baseUrl || v.base_url, ...(v.backupUrl || v.backup_url || [])].filter(Boolean);
-            return {
-              id: v.id,
-              codecid: v.codecid,
-              width: v.width || 0,
-              height: v.height || 0,
-              fps: v.frameRate || v.frame_rate || '',
-              bandwidth: v.bandwidth || 0,
-              estimatedBytes,
-              codec,
-              qnName,
-              label: `${qnName} · ${codec}${mbps ? ` (${mbps})` : ''}${sizeTag}`,
-              urls,
-            };
-          })
-          .filter((v) => v.urls.length > 0)
-          .sort((a, b) => {
-            if (b.id !== a.id) return b.id - a.id;
-            // 同画质优先 AVC (7) -> HEVC (12) -> AV1 (13)
-            const order = { 7: 0, 12: 1, 13: 2 };
-            return (order[a.codecid] ?? 9) - (order[b.codecid] ?? 9);
-          });
-
-        // 整理音频流（合并常规 audio、flac、dolby）
-        const rawAudios = [];
-        if (dash?.flac?.audio) rawAudios.push(dash.flac.audio);
-        if (Array.isArray(dash?.dolby?.audio)) rawAudios.push(...dash.dolby.audio);
-        if (Array.isArray(dash?.audio)) rawAudios.push(...dash.audio);
-
-        const audioSeen = new Set();
-        const audios = rawAudios
-          .filter((a) => a && (a.baseUrl || a.base_url))
-          .map((a) => {
-            const info = this.AUDIO_LABELS[a.id] || {
-              label: a.bandwidth ? `${Math.round(a.bandwidth / 1000)}K 音频` : '标准音频',
-              ext: 'm4a',
-            };
-            const estimatedBytes = a.bandwidth && durationSec > 0 ? Math.round((a.bandwidth * durationSec) / 8) : 0;
-            const sizeTag = estimatedBytes > 0 ? ` ~${this.formatBytes(estimatedBytes)}` : '';
-            const urls = [a.baseUrl || a.base_url, ...(a.backupUrl || a.backup_url || [])].filter(Boolean);
-            return {
-              id: a.id,
-              bandwidth: a.bandwidth || 0,
-              estimatedBytes,
-              ext: info.ext,
-              label: `${info.label} (.${info.ext.toUpperCase()})${sizeTag}`,
-              urls,
-            };
-          })
-          .filter((a) => {
-            const k = `${a.id}_${a.bandwidth}`;
-            if (audioSeen.has(k)) return false;
-            audioSeen.add(k);
-            return true;
-          })
-          .sort((a, b) => b.bandwidth - a.bandwidth);
-
-        if (!videos.length && !audios.length && !directMp4) {
-          throw new Error('当前分集没有可用的音视频流，请检查登录状态或重试');
-        }
+        const parsed = this.parsePlayStreams(meta, streams);
         // 默认选中兼容度最高的 192K/132K AAC M4A（便于合并 MP4 时所有播放器兼容）
-        const preferredAudioIdx = audios.findIndex((a) => a.ext === 'm4a' && a.id !== 30250);
+        const preferredAudioIdx = parsed.audios.findIndex((a) => a.ext === 'm4a' && a.id !== 30250);
         this.selectedVideoIdx = 0;
         this.selectedAudioIdx = preferredAudioIdx >= 0 ? preferredAudioIdx : 0;
 
-        this.resolvedData = {
-          meta,
-          videos,
-          audios,
-          directMp4,
-          duration: dash?.duration || meta.duration || 0,
-        };
+        this.resolvedData = parsed;
         return this.resolvedData;
       } catch (err) {
         if (isCurrent()) this.resolveError = err.message || '解析视频流失败';
@@ -5225,11 +5265,13 @@
       }
 
       // 普通视频：优先走 WBI 签名请求完整 DASH 流 (4K/1080P60/Hi-Res/AV1/HEVC/AVC)
+      const idParam = meta.bvid ? { bvid: meta.bvid } : { avid: meta.aid };
+      const idQuery = meta.bvid ? `bvid=${encodeURIComponent(meta.bvid)}` : `aid=${encodeURIComponent(meta.aid)}`;
       try {
         const { imgKey, subKey } = await this.getWbiKeys();
         const dashQuery = WbiSigner.signParams(
           {
-            bvid: meta.bvid,
+            ...idParam,
             cid: meta.cid,
             qn: 127,
             fnval: 4048,
@@ -5257,7 +5299,7 @@
           dash = pi.dash;
         } else {
           const fbResp = await fetch(
-            `https://api.bilibili.com/x/player/playurl?bvid=${meta.bvid}&cid=${meta.cid}&qn=80&fnval=16&fourk=1`,
+            `https://api.bilibili.com/x/player/playurl?${idQuery}&cid=${meta.cid}&qn=80&fnval=16&fourk=1`,
             { credentials: 'include' }
           );
           const fbJson = await fbResp.json();
@@ -5270,7 +5312,7 @@
         const { imgKey, subKey } = await this.getWbiKeys();
         const mp4Query = WbiSigner.signParams(
           {
-            bvid: meta.bvid,
+            ...idParam,
             cid: meta.cid,
             qn: 80,
             fnval: 1,
@@ -5819,6 +5861,675 @@
       if (typeof GM_setClipboard === 'function') GM_setClipboard(cmd);
       else navigator.clipboard?.writeText(cmd);
       UIManager.toast('已复制 FFmpeg 合并命令到剪贴板（超大 4K/8K 推荐）', 'success');
+    },
+
+    // ========================================================================
+    // 多 P / 合集 / 番剧 / 播单批量下载队列
+    // ========================================================================
+    getBatchRootKey(loc = window.location) {
+      const path = loc?.pathname || '';
+      const bvMatch = path.match(/\/video\/(BV[0-9A-Za-z]+|av\d+)/i);
+      if (bvMatch) return `video:${bvMatch[1]}`;
+      const epMatch = path.match(/\/bangumi\/play\/((?:ep|ss)\d+)/i);
+      if (epMatch) return `bangumi:${epMatch[1]}`;
+      if (path.startsWith('/list/') || path.startsWith('/medialist/play/')) {
+        return `list:${path}`;
+      }
+      return '';
+    },
+
+    getActiveBatchGroup() {
+      return this.batch.groups.find((g) => g.key === this.batch.activeGroupKey) || this.batch.groups[0] || null;
+    },
+
+    resetBatchCatalog() {
+      if (this.batch.running) return;
+      this.pendingBatchResolve = null;
+      this.batch.catalogRootKey = '';
+      this.batch.loading = false;
+      this.batch.loadError = '';
+      this.batch.groups = [];
+      this.batch.activeGroupKey = '';
+      this.batch.selectedIds = new Set();
+      this.batch.doneCount = 0;
+      this.batch.failCount = 0;
+      this.batch.totalCount = 0;
+      this.batch.currentItemId = '';
+      this.batch.itemStates = {};
+    },
+
+    async ensureMetaCid(meta) {
+      if (meta?.cid) return meta;
+      if (!meta?.bvid && !meta?.aid) {
+        throw new Error('缺少视频标识 (bvid/aid)，无法获取分集 cid');
+      }
+      const q = meta.bvid ? `bvid=${encodeURIComponent(meta.bvid)}` : `aid=${encodeURIComponent(meta.aid)}`;
+      const resp = await fetch(`https://api.bilibili.com/x/web-interface/view?${q}`, { credentials: 'include' });
+      const json = await resp.json();
+      if (json?.code !== 0 || !json.data) {
+        throw new Error(json?.message || '获取分集信息失败');
+      }
+      const d = json.data;
+      const pIdx = Math.max(1, Number(meta.p) || 1) - 1;
+      const page = d.pages?.[pIdx] || d.pages?.[0];
+      const cid = page?.cid || d.cid;
+      if (!cid) throw new Error('未能定位该分集的 cid');
+      return {
+        ...meta,
+        bvid: d.bvid || meta.bvid,
+        aid: d.aid || meta.aid,
+        cid,
+        duration: meta.duration || page?.duration || d.duration || 0,
+      };
+    },
+
+    async extractBatchGroups() {
+      const path = window.location.pathname || '';
+      const search = new URLSearchParams(window.location.search || '');
+
+      // 1) 普通视频：同时提取「分 P 列表」与「UGC 合集」
+      const bvMatch = path.match(/\/video\/(BV[0-9A-Za-z]+)/i);
+      const avMatch = path.match(/\/video\/av(\d+)/i);
+      if (bvMatch || avMatch) {
+        const bvid = bvMatch ? bvMatch[1] : '';
+        const aid = avMatch ? avMatch[1] : '';
+        const p = Math.max(1, parseInt(search.get('p') || '1', 10) || 1);
+
+        let videoData = window.__INITIAL_STATE__?.videoData;
+        if (!videoData || !((bvid && videoData.bvid === bvid) || (aid && String(videoData.aid) === aid))) {
+          const q = bvid ? `bvid=${encodeURIComponent(bvid)}` : `aid=${encodeURIComponent(aid)}`;
+          const resp = await fetch(`https://api.bilibili.com/x/web-interface/view?${q}`, { credentials: 'include' });
+          const json = await resp.json();
+          if (json?.code !== 0 || !json.data) {
+            throw new Error(json?.message || '获取视频分集信息失败');
+          }
+          videoData = json.data;
+        }
+
+        const groups = [];
+        if (Array.isArray(videoData.pages) && videoData.pages.length > 1) {
+          const items = videoData.pages
+            .filter((pg) => pg && pg.cid)
+            .map((pg, idx) => {
+              const pageNo = pg.page || idx + 1;
+              const pad = String(pageNo).padStart(2, '0');
+              const rawPart = String(pg.part || '').trim();
+              const partLabel = rawPart && rawPart !== `P${pageNo}` ? `P${pad}_${rawPart}` : `P${pad}`;
+              return {
+                id: `p_${videoData.bvid || videoData.aid}_${pg.cid}`,
+                order: pageNo,
+                badge: `P${pageNo}`,
+                title: rawPart || `第 ${pageNo} P`,
+                duration: pg.duration || 0,
+                vipBadge: '',
+                isCurrent: pageNo === p,
+                meta: {
+                  kind: 'video',
+                  bvid: videoData.bvid || bvid,
+                  aid: videoData.aid || aid,
+                  cid: pg.cid,
+                  p: pageNo,
+                  title: videoData.title || document.title || 'bilibili',
+                  partTitle: partLabel,
+                  duration: pg.duration || 0,
+                },
+              };
+            });
+          if (items.length > 1) {
+            groups.push({
+              key: 'pages',
+              label: `分P列表 (${items.length})`,
+              title: videoData.title || document.title || '分P列表',
+              items,
+            });
+          }
+        }
+
+        const season = videoData.ugc_season;
+        if (season && Array.isArray(season.sections)) {
+          const multiSec = season.sections.length > 1;
+          const seasonItems = [];
+          let order = 0;
+          for (const sec of season.sections) {
+            const secPrefix = multiSec && sec?.title && sec.title !== '正片' ? `${sec.title}_` : '';
+            const eps = Array.isArray(sec?.episodes) ? sec.episodes : [];
+            for (const ep of eps) {
+              if (!ep) continue;
+              const epTitle = String(ep.title || ep.arc?.title || '').trim() || `第${order + 1}集`;
+              const displayBase = `${secPrefix}${epTitle}`;
+              if (Array.isArray(ep.pages) && ep.pages.length > 1) {
+                for (let pi = 0; pi < ep.pages.length; pi++) {
+                  const pg = ep.pages[pi];
+                  if (!pg?.cid) continue;
+                  order++;
+                  const pad = String(order).padStart(2, '0');
+                  const pgTitle = String(pg.part || `P${pi + 1}`).trim();
+                  const fullTitle = `${displayBase} - ${pgTitle}`;
+                  seasonItems.push({
+                    id: `s_${ep.bvid || ep.aid}_${pg.cid}`,
+                    order,
+                    badge: `#${pad}`,
+                    title: fullTitle,
+                    duration: pg.duration || 0,
+                    vipBadge: '',
+                    isCurrent: Boolean(
+                      ((ep.bvid && ep.bvid === videoData.bvid) || (ep.aid && String(ep.aid) === String(videoData.aid))) &&
+                      (pg.page || pi + 1) === p
+                    ),
+                    meta: {
+                      kind: 'video',
+                      bvid: ep.bvid || '',
+                      aid: ep.aid || '',
+                      cid: pg.cid,
+                      p: pg.page || pi + 1,
+                      title: season.title || videoData.title || 'collection',
+                      partTitle: `${pad}_${fullTitle}`,
+                      duration: pg.duration || 0,
+                    },
+                  });
+                }
+              } else {
+                const cid = ep.cid || ep.page?.cid || ep.pages?.[0]?.cid || null;
+                if (!cid && !ep.bvid && !ep.aid) continue;
+                order++;
+                const pad = String(order).padStart(2, '0');
+                const dur = ep.arc?.duration || ep.page?.duration || 0;
+                seasonItems.push({
+                  id: `s_${ep.bvid || ep.aid}_${cid || order}`,
+                  order,
+                  badge: `#${pad}`,
+                  title: displayBase,
+                  duration: dur,
+                  vipBadge: '',
+                  isCurrent: Boolean(
+                    (ep.bvid && ep.bvid === videoData.bvid) ||
+                    (cid && videoData.cid && String(cid) === String(videoData.cid))
+                  ),
+                  meta: {
+                    kind: 'video',
+                    bvid: ep.bvid || '',
+                    aid: ep.aid || '',
+                    cid,
+                    p: 1,
+                    title: season.title || videoData.title || 'collection',
+                    partTitle: `${pad}_${displayBase}`,
+                    duration: dur,
+                  },
+                });
+              }
+            }
+          }
+          if (seasonItems.length > 1) {
+            groups.push({
+              key: 'season',
+              label: `合集 (${seasonItems.length})`,
+              title: season.title || videoData.title || '视频合集',
+              items: seasonItems,
+            });
+          }
+        }
+        return groups;
+      }
+
+      // 2) 番剧 / 影视选集
+      const epMatch = path.match(/\/bangumi\/play\/ep(\d+)/i);
+      const ssMatch = path.match(/\/bangumi\/play\/ss(\d+)/i);
+      if (epMatch || ssMatch) {
+        const epId = epMatch ? epMatch[1] : '';
+        const ssId = ssMatch ? ssMatch[1] : '';
+        const q = epId ? `ep_id=${epId}` : `season_id=${ssId}`;
+        const resp = await fetch(`https://api.bilibili.com/pgc/view/web/season?${q}`, { credentials: 'include' });
+        const json = await resp.json();
+        const result = json?.result;
+        if (!result || !Array.isArray(result.episodes)) return [];
+        const items = result.episodes
+          .filter((ep) => ep && ep.cid)
+          .map((ep, idx) => {
+            const order = idx + 1;
+            const pad = String(order).padStart(2, '0');
+            const badge = ep.title
+              ? (/^\d+$/.test(String(ep.title)) ? `第${ep.title}话` : String(ep.title))
+              : `#${pad}`;
+            const dur = Math.round((ep.duration || 0) / 1000);
+            const title = ep.long_title || ep.title || `第${order}集`;
+            return {
+              id: `ep_${ep.id}_${ep.cid}`,
+              order,
+              badge,
+              title,
+              duration: dur,
+              vipBadge: ep.badge || '',
+              isCurrent: epId ? String(ep.id) === String(epId) : idx === 0,
+              meta: {
+                kind: 'bangumi',
+                epId: ep.id,
+                bvid: ep.bvid,
+                aid: ep.aid,
+                cid: ep.cid,
+                title: result.season_title || result.title || 'bangumi',
+                partTitle: [ep.title, ep.long_title].filter(Boolean).join('_') || `EP${pad}`,
+                duration: dur,
+              },
+            };
+          });
+        return items.length > 1
+          ? [{ key: 'bangumi', label: `正片选集 (${items.length})`, title: result.season_title || result.title || '番剧', items }]
+          : [];
+      }
+
+      // 3) 播单 / 稍后再看 / 收藏夹播放列表
+      if (path.startsWith('/list/') || path.startsWith('/medialist/play/')) {
+        const list = window.__INITIAL_STATE__?.resourceList;
+        if (!Array.isArray(list) || list.length <= 1) return [];
+        const listTitle = window.__INITIAL_STATE__?.mediaListInfo?.title || '播单合集';
+        const curBvid = search.get('bvid') || '';
+        const items = list
+          .filter((r) => r && (r.bv_id || r.bvid || r.id))
+          .map((r, idx) => {
+            const order = idx + 1;
+            const pad = String(order).padStart(2, '0');
+            const bvid = r.bv_id || r.bvid || '';
+            const cid = r.pages?.[0]?.cid || r.cid || null;
+            const title = r.title || `第${order}项`;
+            return {
+              id: `list_${bvid || r.id}_${cid || order}`,
+              order,
+              badge: `#${pad}`,
+              title,
+              duration: r.duration || 0,
+              vipBadge: '',
+              isCurrent: Boolean(curBvid && bvid === curBvid),
+              meta: {
+                kind: 'video',
+                bvid,
+                aid: r.id || r.aid || '',
+                cid,
+                p: 1,
+                title: listTitle,
+                partTitle: `${pad}_${title}`,
+                duration: r.duration || 0,
+              },
+            };
+          });
+        return items.length > 1
+          ? [{ key: 'playlist', label: `播单列表 (${items.length})`, title: listTitle, items }]
+          : [];
+      }
+
+      return [];
+    },
+
+    async resolveBatchCatalog({ force = false } = {}) {
+      if (this.batch.running) return this.batch.groups;
+      const rootKey = this.getBatchRootKey();
+      if (!rootKey) {
+        this.resetBatchCatalog();
+        return [];
+      }
+      if (!force && this.batch.catalogRootKey === rootKey && !this.batch.loading && !this.batch.loadError) {
+        return this.batch.groups;
+      }
+
+      const request = {};
+      this.pendingBatchResolve = request;
+      this.batch.loading = true;
+      this.batch.loadError = '';
+      this.batch.catalogRootKey = rootKey;
+      this.emitChange();
+
+      try {
+        const groups = await this.extractBatchGroups();
+        if (this.pendingBatchResolve !== request || this.getBatchRootKey() !== rootKey) {
+          return [];
+        }
+        this.batch.groups = groups;
+        const keepKey = groups.some((g) => g.key === this.batch.activeGroupKey);
+        if (!keepKey) {
+          this.batch.activeGroupKey = groups.find((g) => g.key === 'pages')?.key || groups[0]?.key || '';
+        }
+        const activeGroup = this.getActiveBatchGroup();
+        if (activeGroup && this.batch.selectedIds.size === 0) {
+          const curItem = activeGroup.items.find((it) => it.isCurrent) || activeGroup.items[0];
+          if (curItem) this.batch.selectedIds.add(curItem.id);
+        }
+        return groups;
+      } catch (err) {
+        if (this.pendingBatchResolve === request) {
+          this.batch.loadError = err?.message || '获取合集/分P列表失败';
+        }
+        return [];
+      } finally {
+        if (this.pendingBatchResolve === request) {
+          this.pendingBatchResolve = null;
+          this.batch.loading = false;
+          this.emitChange();
+        }
+      }
+    },
+
+    pickBatchStreams(parsed, { mode = 'merged', targetQn = 'best', audioPref = '192k' } = {}) {
+      const pickVideo = (videos) => {
+        if (!targetQn || targetQn === 'best') return videos[0];
+        const maxQn = Number(targetQn);
+        return videos.find((v) => v.id <= maxQn) || videos[videos.length - 1];
+      };
+      const pickM4a = (audios) =>
+        audios.find((a) => a.ext === 'm4a' && a.id !== 30250) ||
+        audios.find((a) => a.ext === 'm4a') ||
+        null;
+
+      if (mode === 'audio') {
+        if (!parsed.audios.length) throw new Error('该分集无可用音轨');
+        if (audioPref === 'best') return { kind: 'audio_only', audio: parsed.audios[0] };
+        if (audioPref === '132k') {
+          return {
+            kind: 'audio_only',
+            audio: parsed.audios.find((a) => a.id === 30232) || pickM4a(parsed.audios) || parsed.audios[0],
+          };
+        }
+        return { kind: 'audio_only', audio: pickM4a(parsed.audios) || parsed.audios[0] };
+      }
+
+      if (mode === 'video') {
+        if (!parsed.videos.length) throw new Error('该分集无可用视频轨');
+        return { kind: 'video_only', video: pickVideo(parsed.videos) };
+      }
+
+      // merged: 仅使用兼容 ISO-BMFF 的 M4A 音轨进行 fMP4 合并，避免将 FLAC 混入 MP4
+      const m4a = pickM4a(parsed.audios);
+      if (parsed.videos.length > 0 && m4a) {
+        return { kind: 'dash_merge', video: pickVideo(parsed.videos), audio: m4a };
+      }
+      if (parsed.directMp4) {
+        return { kind: 'direct_mp4', directMp4: parsed.directMp4 };
+      }
+      throw new Error('该分集无可用合并流（可能需要大会员或版权受限）');
+    },
+
+    dedupeFilename(filename, usedSet) {
+      if (!(usedSet instanceof Set)) return filename;
+      const lower = filename.toLowerCase();
+      if (!usedSet.has(lower)) {
+        usedSet.add(lower);
+        return filename;
+      }
+      const dot = filename.lastIndexOf('.');
+      const base = dot > 0 ? filename.slice(0, dot) : filename;
+      const ext = dot > 0 ? filename.slice(dot) : '';
+      let idx = 2;
+      while (idx < 999) {
+        const cand = `${base}_(${idx})${ext}`;
+        if (!usedSet.has(cand.toLowerCase())) {
+          usedSet.add(cand.toLowerCase());
+          return cand;
+        }
+        idx++;
+      }
+      return filename;
+    },
+
+    async acquireBatchDirectoryHandle() {
+      if (!Store.getSettings().preferStreamSave) return null;
+      const picker = (typeof window !== 'undefined' && window.showDirectoryPicker) || globalThis.showDirectoryPicker;
+      if (typeof picker !== 'function') return null;
+      try {
+        return await picker({ mode: 'readwrite' });
+      } catch (err) {
+        if (err?.name === 'AbortError') throw new Error('__ABORTED__');
+        return null;
+      }
+    },
+
+    async saveChunksToBatchTarget(chunks, filename, mime, dirHandle = null, signal = null) {
+      if (signal?.aborted) throw new Error('__ABORTED__');
+      if (dirHandle && typeof dirHandle.getFileHandle === 'function') {
+        const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+        return this.saveChunksToDisk(chunks, filename, mime, fileHandle, signal);
+      }
+      return this.saveChunksToDisk(chunks, filename, mime, null, signal);
+    },
+
+    sleepWithAbort(ms, signal = null) {
+      if (!ms || ms <= 0) return Promise.resolve();
+      if (signal?.aborted) return Promise.reject(new Error('__ABORTED__'));
+      return new Promise((resolve, reject) => {
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new Error('__ABORTED__'));
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+
+    async executeBatchItem(item, { index, total, mode, targetQn, audioPref, dirHandle, usedFilenames, signal }) {
+      const prefix = `[${index}/${total}] ${item.badge}`;
+      const setItemState = (status, text, frac = 0) => {
+        this.batch.itemStates[item.id] = { status, text };
+        this.task.percent = Math.min(99, Math.round((((index - 1) + frac) / total) * 100));
+        this.emitChange();
+      };
+
+      this.task.stage = `${prefix} 正在解析音视频流...`;
+      this.task.detail = item.title;
+      setItemState('running', '解析中', 0.04);
+
+      const fullMeta = await this.ensureMetaCid(item.meta);
+      if (signal?.aborted) throw new Error('__ABORTED__');
+      const streams = await this.fetchPlayStreams(fullMeta);
+      if (signal?.aborted) throw new Error('__ABORTED__');
+      const parsed = this.parsePlayStreams(fullMeta, streams);
+      const choice = this.pickBatchStreams(parsed, { mode, targetQn, audioPref });
+
+      if (choice.kind === 'audio_only') {
+        const audio = choice.audio;
+        const ext = audio.ext || 'm4a';
+        const mime = ext === 'flac' ? 'audio/flac' : 'audio/mp4';
+        const filename = this.dedupeFilename(`${this.buildBaseFilename(fullMeta, '音频')}.${ext}`, usedFilenames);
+        this.task.stage = `${prefix} 下载纯音频 (${audio.label})...`;
+        setItemState('running', '下载中', 0.1);
+        const buf = await this.downloadBinaryWithFallback(audio.urls, (loaded, tot, speed) => {
+          const frac = tot > 0 ? 0.1 + Math.min(0.82, (loaded / tot) * 0.82) : 0.45;
+          this.task.detail = `${this.formatBytes(loaded)}${tot ? ` / ${this.formatBytes(tot)}` : ''} · ${this.formatBytes(speed)}/s`;
+          setItemState('running', tot > 0 ? `${Math.round((loaded / tot) * 100)}%` : '下载中', frac);
+        }, signal, { estimatedBytes: audio.estimatedBytes || 0 });
+        setItemState('running', '保存中', 0.94);
+        await this.saveChunksToBatchTarget([new Uint8Array(buf)], filename, mime, dirHandle, signal);
+        return { filename, bytes: buf.byteLength };
+      }
+
+      if (choice.kind === 'video_only') {
+        const video = choice.video;
+        const filename = this.dedupeFilename(`${this.buildBaseFilename(fullMeta, `${video.qnName}_无声`)}.mp4`, usedFilenames);
+        this.task.stage = `${prefix} 下载纯视频 (${video.qnName})...`;
+        setItemState('running', '下载中', 0.1);
+        const buf = await this.downloadBinaryWithFallback(video.urls, (loaded, tot, speed) => {
+          const frac = tot > 0 ? 0.1 + Math.min(0.82, (loaded / tot) * 0.82) : 0.45;
+          this.task.detail = `${this.formatBytes(loaded)}${tot ? ` / ${this.formatBytes(tot)}` : ''} · ${this.formatBytes(speed)}/s`;
+          setItemState('running', tot > 0 ? `${Math.round((loaded / tot) * 100)}%` : '下载中', frac);
+        }, signal, { estimatedBytes: video.estimatedBytes || 0 });
+        setItemState('running', '保存中', 0.94);
+        await this.saveChunksToBatchTarget([new Uint8Array(buf)], filename, 'video/mp4', dirHandle, signal);
+        return { filename, bytes: buf.byteLength };
+      }
+
+      if (choice.kind === 'direct_mp4') {
+        const mp4 = choice.directMp4;
+        const filename = this.dedupeFilename(`${this.buildBaseFilename(fullMeta, '直连MP4')}.mp4`, usedFilenames);
+        this.task.stage = `${prefix} 下载官方直连 MP4...`;
+        setItemState('running', '下载中', 0.1);
+        const buf = await this.downloadBinaryWithFallback(mp4.urls, (loaded, tot, speed) => {
+          const frac = tot > 0 ? 0.1 + Math.min(0.82, (loaded / tot) * 0.82) : 0.45;
+          this.task.detail = `${this.formatBytes(loaded)}${tot ? ` / ${this.formatBytes(tot)}` : ''} · ${this.formatBytes(speed)}/s`;
+          setItemState('running', tot > 0 ? `${Math.round((loaded / tot) * 100)}%` : '下载中', frac);
+        }, signal, { estimatedBytes: mp4.size || 0 });
+        setItemState('running', '保存中', 0.94);
+        await this.saveChunksToBatchTarget([new Uint8Array(buf)], filename, 'video/mp4', dirHandle, signal);
+        return { filename, bytes: buf.byteLength };
+      }
+
+      // dash_merge
+      const { video, audio } = choice;
+      const filename = this.dedupeFilename(`${this.buildBaseFilename(fullMeta, video.qnName)}.mp4`, usedFilenames);
+      this.task.stage = `${prefix} 1/3 下载视频轨 (${video.qnName})...`;
+      setItemState('running', '视频 0%', 0.08);
+      let videoBuf = await this.downloadBinaryWithFallback(video.urls, (loaded, tot, speed) => {
+        const pct = tot > 0 ? Math.round((loaded / tot) * 100) : 0;
+        const frac = tot > 0 ? 0.08 + Math.min(0.58, (loaded / tot) * 0.58) : 0.35;
+        this.task.detail = `${this.formatBytes(loaded)}${tot ? ` / ${this.formatBytes(tot)}` : ''} · ${this.formatBytes(speed)}/s`;
+        setItemState('running', tot > 0 ? `视频 ${pct}%` : '视频下载', frac);
+      }, signal, { estimatedBytes: video.estimatedBytes || 0 });
+
+      this.task.stage = `${prefix} 2/3 下载音频轨 (${audio.label})...`;
+      setItemState('running', '音频 0%', 0.68);
+      let audioBuf = await this.downloadBinaryWithFallback(audio.urls, (loaded, tot, speed) => {
+        const pct = tot > 0 ? Math.round((loaded / tot) * 100) : 0;
+        const frac = tot > 0 ? 0.68 + Math.min(0.15, (loaded / tot) * 0.15) : 0.75;
+        this.task.detail = `${this.formatBytes(loaded)}${tot ? ` / ${this.formatBytes(tot)}` : ''} · ${this.formatBytes(speed)}/s`;
+        setItemState('running', tot > 0 ? `音频 ${pct}%` : '音频下载', frac);
+      }, signal, { estimatedBytes: audio.estimatedBytes || 0 });
+
+      const useWorker = Store.getSettings().useWorkerMux !== false;
+      this.task.stage = `${prefix} 3/3 ${useWorker ? '后台合并' : '本地合并'} MP4...`;
+      this.task.detail = '可随时点击取消';
+      setItemState('running', '合并中', 0.85);
+      const muxFn = useWorker && typeof Fmp4Muxer.muxInWorker === 'function'
+        ? Fmp4Muxer.muxInWorker
+        : Fmp4Muxer.muxAsync;
+      const { chunks, totalBytes } = await muxFn(videoBuf, audioBuf, {
+        signal,
+        onProgress: (p) => {
+          setItemState('running', `合并 ${p}%`, 0.85 + (p / 100) * 0.08);
+        },
+      });
+      if (signal?.aborted) throw new Error('__ABORTED__');
+
+      setItemState('running', '保存中', 0.95);
+      await this.saveChunksToBatchTarget(chunks, filename, 'video/mp4', dirHandle, signal);
+      videoBuf = null;
+      audioBuf = null;
+      return { filename, bytes: totalBytes };
+    },
+
+    async startBatchDownload({ retryFailedOnly = false } = {}) {
+      if (this.task.active) {
+        UIManager.toast('已有下载任务正在进行中，请稍候或先取消', 'warn');
+        return;
+      }
+      const group = this.getActiveBatchGroup();
+      if (!group) {
+        UIManager.toast('未检测到可批量下载的分P或合集', 'warn');
+        return;
+      }
+      const targets = retryFailedOnly
+        ? group.items.filter((it) => {
+            const st = this.batch.itemStates[it.id]?.status;
+            return st === 'error' || st === 'cancelled';
+          })
+        : group.items.filter((it) => this.batch.selectedIds.has(it.id));
+
+      if (!targets.length) {
+        UIManager.toast(retryFailedOnly ? '当前没有失败或取消的分集' : '请先勾选至少 1 集', 'warn');
+        return;
+      }
+
+      let dirHandle = null;
+      try {
+        dirHandle = await this.acquireBatchDirectoryHandle();
+      } catch (err) {
+        if (err.message === '__ABORTED__') return UIManager.toast('已取消选择保存目录', 'info');
+      }
+
+      const mode = this.batch.mode;
+      const targetQn = this.batch.targetQn;
+      const audioPref = this.batch.audioPref;
+      const usedFilenames = new Set();
+
+      this.batch.running = true;
+      this.batch.doneCount = 0;
+      this.batch.failCount = 0;
+      this.batch.totalCount = targets.length;
+      this.batch.currentItemId = '';
+      if (!retryFailedOnly) {
+        this.batch.itemStates = {};
+      }
+      for (const it of targets) {
+        this.batch.itemStates[it.id] = { status: 'pending', text: '排队中' };
+      }
+
+      try {
+        await this.runTask(async (signal) => {
+          let cancelled = false;
+          for (let i = 0; i < targets.length; i++) {
+            const item = targets[i];
+            if (signal.aborted) {
+              cancelled = true;
+              for (let j = i; j < targets.length; j++) {
+                this.batch.itemStates[targets[j].id] = { status: 'cancelled', text: '已取消' };
+              }
+              break;
+            }
+            this.batch.currentItemId = item.id;
+            try {
+              await this.executeBatchItem(item, {
+                index: i + 1,
+                total: targets.length,
+                mode,
+                targetQn,
+                audioPref,
+                dirHandle,
+                usedFilenames,
+                signal,
+              });
+              this.batch.doneCount++;
+              this.batch.itemStates[item.id] = { status: 'done', text: '✅ 完成' };
+              this.emitChange();
+            } catch (err) {
+              if (err?.message === '__ABORTED__' || signal.aborted) {
+                cancelled = true;
+                for (let j = i; j < targets.length; j++) {
+                  this.batch.itemStates[targets[j].id] = { status: 'cancelled', text: '已取消' };
+                }
+                break;
+              }
+              this.batch.failCount++;
+              this.batch.itemStates[item.id] = {
+                status: 'error',
+                text: `❌ 失败`,
+                error: err?.message || '未知错误',
+              };
+              this.emitChange();
+            }
+
+            if (i < targets.length - 1) {
+              try {
+                await this.sleepWithAbort(this.BATCH_COOLDOWN_MS, signal);
+              } catch {
+                cancelled = true;
+                for (let j = i + 1; j < targets.length; j++) {
+                  this.batch.itemStates[targets[j].id] = { status: 'cancelled', text: '已取消' };
+                }
+                break;
+              }
+            }
+          }
+
+          if (cancelled) {
+            throw new Error('__ABORTED__');
+          }
+          this.task.percent = 100;
+          this.emitChange();
+          const summary = `批量队列完成：成功 ${this.batch.doneCount} / ${targets.length} 集${this.batch.failCount ? `，失败 ${this.batch.failCount} 集（可点重试）` : ''}`;
+          UIManager.toast(summary, this.batch.failCount ? 'warn' : 'success');
+        });
+      } finally {
+        this.batch.running = false;
+        this.batch.currentItemId = '';
+        this.emitChange();
+      }
     },
   };
 
@@ -7212,6 +7923,114 @@
           width: 100%;
         }
 
+        /* 批量下载队列 */
+        .bp-batch-groups {
+          display: flex;
+          gap: 6px;
+          margin-bottom: 8px;
+          flex-wrap: wrap;
+        }
+        .bp-batch-toolbar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          flex-wrap: wrap;
+          margin-bottom: 7px;
+        }
+        .bp-batch-list {
+          max-height: 215px;
+          overflow-y: auto;
+          border: 1px solid var(--bp-border);
+          border-radius: 10px;
+          padding: 4px;
+          background: rgba(0, 0, 0, 0.18);
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+          margin-bottom: 8px;
+          scrollbar-width: thin;
+        }
+        .bp-batch-item {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          padding: 5px 6px;
+          border-radius: 7px;
+          cursor: pointer;
+          transition: background 0.14s ease;
+          font-size: 11.5px;
+          color: var(--bp-text);
+          min-width: 0;
+        }
+        .bp-batch-item:hover {
+          background: rgba(255, 255, 255, 0.08);
+        }
+        .bp-batch-item.is-current {
+          background: rgba(0, 174, 236, 0.14);
+          box-shadow: inset 2px 0 0 var(--bp-blue);
+        }
+        .bp-batch-item input[type="checkbox"] {
+          margin: 0;
+          accent-color: var(--bp-pink);
+          flex-shrink: 0;
+          cursor: pointer;
+        }
+        .bp-batch-badge {
+          font-size: 10px;
+          padding: 1px 5px;
+          border-radius: 5px;
+          background: rgba(255, 255, 255, 0.1);
+          color: #e5e7eb;
+          flex-shrink: 0;
+          font-variant-numeric: tabular-nums;
+        }
+        .bp-batch-title {
+          flex: 1;
+          min-width: 0;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .bp-batch-vip {
+          font-size: 9.5px;
+          padding: 1px 4px;
+          border-radius: 4px;
+          background: rgba(251, 114, 153, 0.25);
+          color: #fbcfe8;
+          flex-shrink: 0;
+        }
+        .bp-batch-dur {
+          font-size: 10.5px;
+          color: var(--bp-muted);
+          font-variant-numeric: tabular-nums;
+          flex-shrink: 0;
+        }
+        .bp-batch-status {
+          font-size: 10px;
+          padding: 1px 5px;
+          border-radius: 99px;
+          background: rgba(255, 255, 255, 0.08);
+          color: var(--bp-muted);
+          flex-shrink: 0;
+          white-space: nowrap;
+        }
+        .bp-batch-status:empty {
+          display: none;
+        }
+        .bp-batch-status.is-run {
+          background: rgba(0, 174, 236, 0.22);
+          color: #bae6fd;
+        }
+        .bp-batch-status.is-done {
+          background: rgba(34, 197, 94, 0.2);
+          color: #bbf7d0;
+        }
+        .bp-batch-status.is-err {
+          background: rgba(239, 68, 68, 0.22);
+          color: #fecaca;
+        }
+
         @keyframes bpFadeIn {
           from { opacity: 0; transform: translateY(-6px); }
           to { opacity: 1; transform: translateY(0); }
@@ -8068,9 +8887,25 @@
       if (isVideoLike && !dl.resolving && dl.resolvedKey !== currentKey && !dl.resolveError) {
         dl.resolveCurrentVideo();
       }
+      // 同步拉取多 P / 合集 / 番剧 / 播单批量队列目录
+      const batchRoot = dl.getBatchRootKey();
+      if (isVideoLike && batchRoot && !dl.batch.running && !dl.batch.loading && !dl.batch.loadError && dl.batch.catalogRootKey !== batchRoot) {
+        dl.resolveBatchCatalog();
+      }
 
       const data = dl.resolvedKey === currentKey ? dl.resolvedData : null;
       const task = dl.task;
+      const b = dl.batch;
+      const activeGroup = dl.getActiveBatchGroup();
+      const selectedCount = activeGroup
+        ? activeGroup.items.filter((it) => b.selectedIds.has(it.id)).length
+        : 0;
+      const retryableCount = activeGroup
+        ? activeGroup.items.filter((it) => {
+            const st = b.itemStates[it.id]?.status;
+            return st === 'error' || st === 'cancelled';
+          }).length
+        : 0;
 
       body.innerHTML = `
         <div class="bp-card">
@@ -8187,6 +9022,88 @@
             <button class="bp-btn bp-btn-danger bp-btn-sm" id="bp-dl-abort">✕ 取消</button>
           </div>
         </div>
+
+        ${isVideoLike && (b.loading || b.groups.length > 0 || b.loadError) ? `
+          <div class="bp-card" id="bp-batch-card">
+            <div class="bp-card-title">
+              <span>📚 多 P / 合集批量下载队列</span>
+              <button class="bp-btn bp-btn-sm" id="bp-batch-refresh" ${b.running ? 'disabled' : ''}>${b.loading ? '读取中...' : '🔄 刷新'}</button>
+            </div>
+            ${b.loading ? `
+              <div class="bp-muted" style="text-align:center;padding:10px 0;">⏳ 正在读取分 P / 合集 / 选集目录...</div>
+            ` : b.loadError ? `
+              <div class="bp-alert" style="margin:0;">${escapeHtml(b.loadError)}</div>
+            ` : activeGroup ? `
+              ${b.groups.length > 1 ? `
+                <div class="bp-batch-groups">
+                  ${b.groups.map((g) => `
+                    <button class="bp-btn bp-btn-sm ${g.key === activeGroup.key ? 'bp-btn-primary' : ''}" data-batch-group="${escapeHtml(g.key)}" ${b.running ? 'disabled' : ''}>${escapeHtml(g.label)}</button>
+                  `).join('')}
+                </div>
+              ` : ''}
+              <div class="bp-batch-toolbar">
+                <div class="bp-btn-group" style="gap:4px;">
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-all" ${b.running ? 'disabled' : ''}>全选</button>
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-inv" ${b.running ? 'disabled' : ''}>反选</button>
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-after" ${b.running ? 'disabled' : ''}>从当前往后</button>
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-none" ${b.running ? 'disabled' : ''}>清空</button>
+                </div>
+                <span class="bp-muted" id="bp-batch-count">已选 ${selectedCount} / ${activeGroup.items.length} 集</span>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
+                <select class="bp-select" id="bp-batch-mode" ${b.running ? 'disabled' : ''}>
+                  <option value="merged" ${b.mode === 'merged' ? 'selected' : ''}>🎬 音画合一 MP4</option>
+                  <option value="audio" ${b.mode === 'audio' ? 'selected' : ''}>🎵 仅纯音频</option>
+                  <option value="video" ${b.mode === 'video' ? 'selected' : ''}>🎞️ 仅纯视频</option>
+                </select>
+                ${b.mode === 'audio' ? `
+                  <select class="bp-select" id="bp-batch-spec" ${b.running ? 'disabled' : ''}>
+                    <option value="192k" ${b.audioPref === '192k' ? 'selected' : ''}>192K M4A (推荐)</option>
+                    <option value="best" ${b.audioPref === 'best' ? 'selected' : ''}>最高音质 (含 FLAC)</option>
+                    <option value="132k" ${b.audioPref === '132k' ? 'selected' : ''}>132K M4A (省空间)</option>
+                  </select>
+                ` : `
+                  <select class="bp-select" id="bp-batch-spec" ${b.running ? 'disabled' : ''}>
+                    <option value="best" ${b.targetQn === 'best' ? 'selected' : ''}>最高可用画质</option>
+                    <option value="120" ${b.targetQn === '120' ? 'selected' : ''}>4K 超清 (上限)</option>
+                    <option value="116" ${b.targetQn === '116' ? 'selected' : ''}>1080P 60帧</option>
+                    <option value="112" ${b.targetQn === '112' ? 'selected' : ''}>1080P+ 高码率</option>
+                    <option value="80" ${b.targetQn === '80' ? 'selected' : ''}>1080P 高清</option>
+                    <option value="64" ${b.targetQn === '64' ? 'selected' : ''}>720P 高清</option>
+                    <option value="32" ${b.targetQn === '32' ? 'selected' : ''}>480P 清晰</option>
+                  </select>
+                `}
+              </div>
+              <div class="bp-batch-list">
+                ${activeGroup.items.map((it) => {
+                  const st = b.itemStates[it.id];
+                  const stCls = st?.status === 'done' ? 'is-done' : (st?.status === 'error' || st?.status === 'cancelled') ? 'is-err' : st?.status === 'running' ? 'is-run' : '';
+                  const checked = b.selectedIds.has(it.id);
+                  return `
+                    <label class="bp-batch-item ${it.isCurrent ? 'is-current' : ''}">
+                      <input type="checkbox" class="bp-batch-chk" data-item-id="${escapeHtml(it.id)}" ${checked ? 'checked' : ''} ${b.running ? 'disabled' : ''} />
+                      <span class="bp-batch-badge">${escapeHtml(it.badge)}</span>
+                      <span class="bp-batch-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</span>
+                      ${it.vipBadge ? `<span class="bp-batch-vip">${escapeHtml(it.vipBadge)}</span>` : ''}
+                      ${it.duration ? `<span class="bp-batch-dur">${formatTime(it.duration)}</span>` : ''}
+                      <span class="bp-batch-status ${stCls}" data-batch-status="${escapeHtml(it.id)}" title="${escapeHtml(st?.error || '')}">${escapeHtml(st?.text || '')}</span>
+                    </label>
+                  `;
+                }).join('')}
+              </div>
+              <div class="bp-btn-group" style="flex-direction:column; gap:6px;">
+                <button class="bp-btn bp-btn-primary" id="bp-batch-start" ${(selectedCount === 0 || task.active) ? 'disabled' : ''}>
+                  🚀 开始批量下载 (${selectedCount} 集)
+                </button>
+                ${!task.active && retryableCount > 0 ? `
+                  <button class="bp-btn bp-btn-blue bp-btn-sm" id="bp-batch-retry">
+                    🔄 重试失败/取消项 (${retryableCount} 集)
+                  </button>
+                ` : ''}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
 
         <div class="bp-card">
           <div class="bp-card-title"><span>🧰 快捷提取</span></div>
@@ -8313,22 +9230,111 @@
       };
       body.querySelector('#bp-dl-clean-url')?.addEventListener('click', () => copyLink(false));
       body.querySelector('#bp-dl-time-url')?.addEventListener('click', () => copyLink(true));
+
+      // 批量下载队列事件绑定
+      const refreshBatchCount = () => {
+        if (!activeGroup) return;
+        const cnt = activeGroup.items.filter((it) => b.selectedIds.has(it.id)).length;
+        const cntEl = body.querySelector('#bp-batch-count');
+        if (cntEl) cntEl.textContent = `已选 ${cnt} / ${activeGroup.items.length} 集`;
+        const startBtn = body.querySelector('#bp-batch-start');
+        if (startBtn) {
+          startBtn.textContent = `🚀 开始批量下载 (${cnt} 集)`;
+          startBtn.disabled = cnt === 0 || dl.task.active;
+        }
+      };
+
+      body.querySelector('#bp-batch-refresh')?.addEventListener('click', () => {
+        dl.batch.loadError = '';
+        dl.resolveBatchCatalog({ force: true });
+      });
+      body.querySelectorAll('[data-batch-group]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          b.activeGroupKey = btn.dataset.batchGroup;
+          b.selectedIds = new Set();
+          b.itemStates = {};
+          const nextGroup = dl.getActiveBatchGroup();
+          const cur = nextGroup?.items.find((it) => it.isCurrent) || nextGroup?.items[0];
+          if (cur) b.selectedIds.add(cur.id);
+          this.renderDownloadTab(body);
+        });
+      });
+      body.querySelector('#bp-batch-all')?.addEventListener('click', () => {
+        if (!activeGroup) return;
+        activeGroup.items.forEach((it) => b.selectedIds.add(it.id));
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => { chk.checked = true; });
+        refreshBatchCount();
+      });
+      body.querySelector('#bp-batch-none')?.addEventListener('click', () => {
+        b.selectedIds.clear();
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => { chk.checked = false; });
+        refreshBatchCount();
+      });
+      body.querySelector('#bp-batch-inv')?.addEventListener('click', () => {
+        if (!activeGroup) return;
+        activeGroup.items.forEach((it) => {
+          if (b.selectedIds.has(it.id)) b.selectedIds.delete(it.id);
+          else b.selectedIds.add(it.id);
+        });
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => {
+          chk.checked = b.selectedIds.has(chk.dataset.itemId);
+        });
+        refreshBatchCount();
+      });
+      body.querySelector('#bp-batch-after')?.addEventListener('click', () => {
+        if (!activeGroup) return;
+        const startIdx = Math.max(0, activeGroup.items.findIndex((it) => it.isCurrent));
+        b.selectedIds.clear();
+        activeGroup.items.slice(startIdx).forEach((it) => b.selectedIds.add(it.id));
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => {
+          chk.checked = b.selectedIds.has(chk.dataset.itemId);
+        });
+        refreshBatchCount();
+      });
+      body.querySelectorAll('.bp-batch-chk').forEach((chk) => {
+        chk.addEventListener('change', (e) => {
+          const id = e.target.dataset.itemId;
+          if (e.target.checked) b.selectedIds.add(id);
+          else b.selectedIds.delete(id);
+          refreshBatchCount();
+        });
+      });
+      body.querySelector('#bp-batch-mode')?.addEventListener('change', (e) => {
+        b.mode = e.target.value;
+        this.renderDownloadTab(body);
+      });
+      body.querySelector('#bp-batch-spec')?.addEventListener('change', (e) => {
+        if (b.mode === 'audio') b.audioPref = e.target.value;
+        else b.targetQn = e.target.value;
+      });
+      body.querySelector('#bp-batch-start')?.addEventListener('click', () => dl.startBatchDownload({ retryFailedOnly: false }));
+      body.querySelector('#bp-batch-retry')?.addEventListener('click', () => dl.startBatchDownload({ retryFailedOnly: true }));
     },
 
     updateDownloadProgressDom() {
       if (!this.drawerOpen || this.activeTab !== 'download' || !this.shadow) return;
       const card = this.shadow.getElementById('bp-dl-progress-card');
-      if (!card) return;
-      const task = MediaDownloader.task;
-      card.style.display = task.active ? 'block' : 'none';
-      const stageEl = this.shadow.getElementById('bp-dl-stage');
-      const pctEl = this.shadow.getElementById('bp-dl-pct');
-      const barEl = this.shadow.getElementById('bp-dl-bar');
-      const detailEl = this.shadow.getElementById('bp-dl-detail');
-      if (stageEl) stageEl.textContent = task.stage;
-      if (pctEl) pctEl.textContent = `${task.percent}%`;
-      if (barEl) barEl.style.width = `${task.percent}%`;
-      if (detailEl) detailEl.textContent = task.detail;
+      if (card) {
+        const task = MediaDownloader.task;
+        card.style.display = task.active ? 'block' : 'none';
+        const stageEl = this.shadow.getElementById('bp-dl-stage');
+        const pctEl = this.shadow.getElementById('bp-dl-pct');
+        const barEl = this.shadow.getElementById('bp-dl-bar');
+        const detailEl = this.shadow.getElementById('bp-dl-detail');
+        if (stageEl) stageEl.textContent = task.stage;
+        if (pctEl) pctEl.textContent = `${task.percent}%`;
+        if (barEl) barEl.style.width = `${task.percent}%`;
+        if (detailEl) detailEl.textContent = task.detail;
+      }
+      // 同步原地刷新批量队列各分集状态角标，不破坏滚动位置
+      const states = MediaDownloader.batch.itemStates;
+      this.shadow.querySelectorAll('[data-batch-status]').forEach((el) => {
+        const st = states[el.dataset.batchStatus];
+        const nextText = st?.text || '';
+        if (el.textContent !== nextText) el.textContent = nextText;
+        el.className = `bp-batch-status${st?.status === 'done' ? ' is-done' : (st?.status === 'error' || st?.status === 'cancelled') ? ' is-err' : st?.status === 'running' ? ' is-run' : ''}`;
+        if (st?.error) el.title = st.error;
+      });
     },
 
     // ---------- Tab 4: 圆角毛玻璃美化包 ----------
@@ -9002,7 +10008,17 @@
           ${toggleRow('bp-set-auto-capture', '💾 自动同步当前账号', '打开 B 站时自动保存/更新当前已登录账号凭证', s.autoCaptureAccount)}
           ${toggleRow('bp-set-native-rate', '⚡ 注入 B 站原生倍速菜单', '将自定义倍速直接显示在播放器右下角倍速列表中', s.injectNativeRateMenu)}
           ${toggleRow('bp-set-auto-quality', '📺 自动选择最高可用画质', '打开视频自动切换当前账号权限内的最高清晰度', s.autoBestQuality)}
-          ${toggleRow('bp-set-wheel-vol', '🔊 播放器滚轮调节音量', '鼠标悬停视频画面时上下滚轮快速调节音量', s.wheelVolume)}
+          <div class="bp-toggle-row">
+            <div>
+              <div class="bp-toggle-label">🔊 播放器滚轮调节音量</div>
+              <div class="bp-toggle-desc">默认仅全屏与网页全屏生效，普通/宽屏模式正常下滑看评论区</div>
+            </div>
+            <select class="bp-select" id="bp-set-wheel-mode">
+              <option value="fullscreen" ${(s.wheelVolume && s.wheelVolumeFullOnly !== false) ? 'selected' : ''}>仅全屏 / 网页全屏</option>
+              <option value="always" ${(s.wheelVolume && s.wheelVolumeFullOnly === false) ? 'selected' : ''}>所有模式均生效</option>
+              <option value="off" ${!s.wheelVolume ? 'selected' : ''}>关闭</option>
+            </select>
+          </div>
           ${toggleRow('bp-set-dock', '🧲 悬浮胶囊闲置半透明贴边', '减少对屏幕右侧内容的视觉占用', s.autoDockPill)}
         </div>
 
@@ -9100,7 +10116,12 @@
         PlayerEngine.autoQualityDoneForUrl = '';
         PlayerEngine.applyAutoBestQuality();
       });
-      bindToggle('bp-set-wheel-vol', 'wheelVolume');
+      body.querySelector('#bp-set-wheel-mode')?.addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (val === 'fullscreen') Store.saveSettings({ wheelVolume: true, wheelVolumeFullOnly: true });
+        else if (val === 'always') Store.saveSettings({ wheelVolume: true, wheelVolumeFullOnly: false });
+        else Store.saveSettings({ wheelVolume: false });
+      });
       bindToggle('bp-set-dock', 'autoDockPill', () => this.updatePill());
 
       body.querySelector('#bp-cfg-export')?.addEventListener('click', () => {
@@ -9221,9 +10242,16 @@
     AccountManager.onStateChange = () => UIManager.refreshAll();
     PlayerEngine.onSpeedChange = () => UIManager.updatePill();
     PlayerEngine.onVideoContextChange = () => {
-      // 路由切换时清理旧视频的解析缓存
+      // 路由切换时清理旧视频的解析缓存；仅在切换至不同稿件/合集时重置批量队列
       if (MediaDownloader.resolvedKey !== UrlCleaner.getVideoKey()) {
         MediaDownloader.resetResolution();
+      }
+      if (
+        !MediaDownloader.batch.running &&
+        MediaDownloader.batch.catalogRootKey &&
+        MediaDownloader.batch.catalogRootKey !== MediaDownloader.getBatchRootKey()
+      ) {
+        MediaDownloader.resetBatchCatalog();
       }
       if (SubtitleEngine.key !== UrlCleaner.getVideoKey()) {
         SubtitleEngine.reset();

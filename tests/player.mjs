@@ -357,4 +357,34 @@ describe('P · Chromium 播放器最小页面', () => {
     assert.equal(result.afterInnerHidden, null);
     assert.notEqual(result.afterDisplay, 'none');
   });
+
+  test('v1.7.0 · 滚轮调音量默认仅全屏/网页全屏生效，普通/宽屏放行页面滚动', async () => {
+    const results = await page.evaluate(() => {
+      const container = document.createElement('div');
+      container.className = 'bpx-player-container';
+      const area = document.createElement('div');
+      area.className = 'bpx-player-video-area';
+      container.append(area);
+      document.body.append(container);
+      const video = document.querySelector('video');
+      video.volume = 0.5;
+      try {
+        return ['normal', 'wide', 'web', 'full'].map((mode) => {
+          container.setAttribute('data-screen', mode);
+          const before = video.volume;
+          const ev = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+          area.dispatchEvent(ev);
+          return { mode, prevented: ev.defaultPrevented, delta: Math.round((video.volume - before) * 100) / 100 };
+        });
+      } finally {
+        container.remove();
+      }
+    });
+    assert.deepEqual(results, [
+      { mode: 'normal', prevented: false, delta: 0 },
+      { mode: 'wide', prevented: false, delta: 0 },
+      { mode: 'web', prevented: true, delta: 0.05 },
+      { mode: 'full', prevented: true, delta: 0.05 },
+    ]);
+  });
 });

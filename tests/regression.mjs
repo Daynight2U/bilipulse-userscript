@@ -595,17 +595,19 @@ test('画中画 · togglePictureInPicture 支持进入/退出并同步倍速', a
   assert.equal(pipExited, true);
 });
 
-test('配置导入导出 · v1.6.2 新字段完整往返', () => {
+test('配置导入导出 · v1.7.0 新字段完整往返', () => {
   const { store } = setup();
   store.saveSettings({
     chunkedDownload: false,
     useWorkerMux: false,
     preferStreamSave: true,
+    wheelVolumeFullOnly: false,
     hotkeys: { ...store.getSettings().hotkeys, togglePip: 'Alt+KeyO' },
     filterKeywords: ['剧透', 'up:营销号'],
   });
   const exported = store.exportAllConfig();
-  assert.equal(exported.version, '1.6.2');
+  assert.equal(exported.version, '1.7.0');
+  assert.equal(exported.settings.wheelVolumeFullOnly, false);
   assert.equal(exported.settings.hotkeys.togglePip, 'Alt+KeyO');
   assert.deepEqual(exported.settings.filterKeywords, ['剧透', 'up:营销号']);
   assert.equal(exported.settings.chunkedDownload, false);
@@ -872,4 +874,180 @@ test('v1.6.2 · 嵌套复用卡片文本变更后同时清除外层与内层隐�
   assert.equal(pe.applyKeywordFilter(inner, { force: true }).hidden, 0);
   assert.equal(outer.getAttribute('data-bp-kw-hidden'), null);
   assert.equal(inner.getAttribute('data-bp-kw-hidden'), null);
+});
+
+test('v1.7.0 · isFullscreenMode 仅在网页全屏或全屏模式返回 true', () => {
+  const { ctx } = setup();
+  const pe = ctx.api.PlayerEngine;
+  let screen = 'normal';
+  const container = { getAttribute: (k) => (k === 'data-screen' ? screen : null) };
+  pe.getPlayerContainer = () => container;
+  ctx.document.fullscreenElement = null;
+  ctx.document.webkitFullscreenElement = null;
+
+  assert.equal(pe.isFullscreenMode(), false);
+  screen = 'wide';
+  assert.equal(pe.isFullscreenMode(), false);
+  screen = 'web';
+  assert.equal(pe.isFullscreenMode(), true);
+  screen = 'full';
+  assert.equal(pe.isFullscreenMode(), true);
+  screen = 'normal';
+  ctx.document.fullscreenElement = {};
+  assert.equal(pe.isFullscreenMode(), true);
+});
+
+test('v1.7.0 · resolveBatchCatalog 提取分 P、UGC 合集与番剧选集目录', async () => {
+  const { ctx, dl, location } = setup();
+  location.pathname = '/video/BVbatch1';
+  location.search = '?p=2';
+  ctx.window.__INITIAL_STATE__ = {
+    videoData: {
+      bvid: 'BVbatch1',
+      aid: 1001,
+      cid: 222,
+      title: '多P课程',
+      pages: [
+        { page: 1, cid: 111, part: '导学', duration: 60 },
+        { page: 2, cid: 222, part: '实战', duration: 120 },
+      ],
+      ugc_season: {
+        title: '完整合集',
+        sections: [
+          {
+            title: '正片',
+            episodes: [
+              { bvid: 'BVbatch1', cid: 111, title: '第一讲', arc: { duration: 60 } },
+              { bvid: 'BVbatch2', cid: 333, title: '第二讲', arc: { duration: 90 } },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  const groups = await dl.resolveBatchCatalog({ force: true });
+  assert.deepEqual([...groups.map((g) => g.key)], ['pages', 'season']);
+  assert.equal(groups[0].items.length, 2);
+  assert.equal(groups[0].items[1].isCurrent, true);
+  assert.equal(groups[1].items.length, 2);
+  assert.equal(dl.batch.activeGroupKey, 'pages');
+
+  // 番剧选集提取
+  dl.resetBatchCatalog();
+  location.pathname = '/bangumi/play/ep5002';
+  location.search = '';
+  ctx.fetch = async () => json({
+    code: 0,
+    result: {
+      season_title: '测试番剧',
+      episodes: [
+        { id: 5001, cid: 6001, title: '1', long_title: '序幕', duration: 1440000, badge: '' },
+        { id: 5002, cid: 6002, title: '2', long_title: '转折', duration: 1440000, badge: '会员' },
+      ],
+    },
+  });
+  const bgGroups = await dl.resolveBatchCatalog({ force: true });
+  assert.equal(bgGroups.length, 1);
+  assert.equal(bgGroups[0].key, 'bangumi');
+  assert.equal(bgGroups[0].items[1].isCurrent, true);
+  assert.equal(bgGroups[0].items[1].vipBadge, '会员');
+});
+
+test('v1.7.0 · 批量下载队列隔离单集失败、正确选轨并支持仅重试失败项', async () => {
+  const { ctx, dl } = setup();
+  dl.BATCH_COOLDOWN_MS = 0;
+
+  const items = [
+    { id: 'e1', badge: 'P1', title: '第一集', meta: { kind: 'video', bvid: 'BV1', cid: 1, title: '课程', partTitle: 'P01_第一集', duration: 10 } },
+    { id: 'e2', badge: 'P2', title: '第二集', meta: { kind: 'video', bvid: 'BV1', cid: 2, title: '课程', partTitle: 'P02_第二集', duration: 10 } },
+    { id: 'e3', badge: 'P3', title: '第三集', meta: { kind: 'video', bvid: 'BV1', cid: 3, title: '课程', partTitle: 'P03_第三集', duration: 10 } },
+  ];
+  dl.batch.groups = [{ key: 'pages', label: '分P列表 (3)', title: '课程', items }];
+  dl.batch.activeGroupKey = 'pages';
+  dl.batch.selectedIds = new Set(['e1', 'e2', 'e3']);
+  dl.batch.mode = 'merged';
+  dl.batch.targetQn = 'best';
+
+  let failE2 = true;
+  const fetchedCids = [];
+  const savedFiles = [];
+  dl.fetchPlayStreams = async (meta) => {
+    fetchedCids.push(meta.cid);
+    if (meta.cid === 2 && failE2) throw new Error('模拟 P2 临时网络失败');
+    return {
+      dash: {
+        duration: 10,
+        video: [{ id: 80, codecid: 7, bandwidth: 1000, baseUrl: `https://cdn.test/v_${meta.cid}.m4s` }],
+        audio: [{ id: 30280, bandwidth: 192000, baseUrl: `https://cdn.test/a_${meta.cid}.m4s` }],
+        flac: { audio: { id: 30251, bandwidth: 900000, baseUrl: `https://cdn.test/f_${meta.cid}.flac` } },
+      },
+      directMp4: null,
+    };
+  };
+  const downloadedUrls = [];
+  dl.downloadBinaryWithFallback = async (urls) => {
+    downloadedUrls.push(urls[0]);
+    return new Uint8Array([1, 2, 3, 4]).buffer;
+  };
+  ctx.api.Fmp4Muxer.muxInWorker = async (v, a) => ({ chunks: [new Uint8Array(v), new Uint8Array(a)], totalBytes: 8, usedWorker: false });
+  dl.saveChunksToDisk = async (_chunks, filename) => {
+    savedFiles.push(filename);
+    return 'blob';
+  };
+
+  await dl.startBatchDownload({ retryFailedOnly: false });
+  assert.equal(dl.batch.doneCount, 2);
+  assert.equal(dl.batch.failCount, 1);
+  assert.equal(dl.batch.itemStates.e1.status, 'done');
+  assert.equal(dl.batch.itemStates.e2.status, 'error');
+  assert.equal(dl.batch.itemStates.e3.status, 'done');
+  // 合并 MP4 模式必须选择 M4A (.m4s) 而非 Hi-Res FLAC (30251)
+  assert.ok(downloadedUrls.every((u) => !u.endsWith('.flac')), '合并 MP4 时不应将 FLAC 混入 fMP4');
+
+  // 仅重试失败项：只应拉取 cid=2
+  fetchedCids.length = 0;
+  failE2 = false;
+  await dl.startBatchDownload({ retryFailedOnly: true });
+  assert.deepEqual(fetchedCids, [2]);
+  assert.equal(dl.batch.itemStates.e2.status, 'done');
+
+  // 纯音频 + best 偏好应选择 Hi-Res FLAC (30251)
+  const parsed = dl.parsePlayStreams(items[0].meta, await dl.fetchPlayStreams(items[0].meta));
+  const audioChoice = dl.pickBatchStreams(parsed, { mode: 'audio', audioPref: 'best' });
+  assert.equal(audioChoice.audio.ext, 'flac');
+});
+
+test('v1.7.0 · 批量下载中途取消后立即停止且不拉取后续分集', async () => {
+  const { dl } = setup();
+  dl.BATCH_COOLDOWN_MS = 0;
+  const items = [
+    { id: 'c1', badge: 'P1', title: '1', meta: { kind: 'video', bvid: 'BV1', cid: 11, title: 'T', partTitle: 'P01', duration: 10 } },
+    { id: 'c2', badge: 'P2', title: '2', meta: { kind: 'video', bvid: 'BV1', cid: 12, title: 'T', partTitle: 'P02', duration: 10 } },
+  ];
+  dl.batch.groups = [{ key: 'pages', label: '分P列表 (2)', title: 'T', items }];
+  dl.batch.activeGroupKey = 'pages';
+  dl.batch.selectedIds = new Set(['c1', 'c2']);
+  dl.batch.mode = 'audio';
+  dl.batch.audioPref = '192k';
+
+  const fetchedCids = [];
+  dl.fetchPlayStreams = async (meta) => {
+    fetchedCids.push(meta.cid);
+    return {
+      dash: { duration: 10, audio: [{ id: 30280, bandwidth: 192000, baseUrl: 'https://cdn.test/a.m4s' }] },
+      directMp4: null,
+    };
+  };
+  dl.downloadBinaryWithFallback = async (_urls, _p, signal) => {
+    dl.abortCurrent();
+    if (signal?.aborted) throw new Error('__ABORTED__');
+    return new Uint8Array([1, 2]).buffer;
+  };
+  dl.saveChunksToDisk = async () => 'blob';
+
+  await dl.startBatchDownload();
+  assert.deepEqual(fetchedCids, [11]);
+  assert.equal(dl.batch.itemStates.c1.status, 'cancelled');
+  assert.equal(dl.batch.itemStates.c2.status, 'cancelled');
+  assert.equal(dl.batch.running, false);
 });

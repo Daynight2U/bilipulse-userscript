@@ -848,9 +848,25 @@
       if (isVideoLike && !dl.resolving && dl.resolvedKey !== currentKey && !dl.resolveError) {
         dl.resolveCurrentVideo();
       }
+      // 同步拉取多 P / 合集 / 番剧 / 播单批量队列目录
+      const batchRoot = dl.getBatchRootKey();
+      if (isVideoLike && batchRoot && !dl.batch.running && !dl.batch.loading && !dl.batch.loadError && dl.batch.catalogRootKey !== batchRoot) {
+        dl.resolveBatchCatalog();
+      }
 
       const data = dl.resolvedKey === currentKey ? dl.resolvedData : null;
       const task = dl.task;
+      const b = dl.batch;
+      const activeGroup = dl.getActiveBatchGroup();
+      const selectedCount = activeGroup
+        ? activeGroup.items.filter((it) => b.selectedIds.has(it.id)).length
+        : 0;
+      const retryableCount = activeGroup
+        ? activeGroup.items.filter((it) => {
+            const st = b.itemStates[it.id]?.status;
+            return st === 'error' || st === 'cancelled';
+          }).length
+        : 0;
 
       body.innerHTML = `
         <div class="bp-card">
@@ -967,6 +983,88 @@
             <button class="bp-btn bp-btn-danger bp-btn-sm" id="bp-dl-abort">✕ 取消</button>
           </div>
         </div>
+
+        ${isVideoLike && (b.loading || b.groups.length > 0 || b.loadError) ? `
+          <div class="bp-card" id="bp-batch-card">
+            <div class="bp-card-title">
+              <span>📚 多 P / 合集批量下载队列</span>
+              <button class="bp-btn bp-btn-sm" id="bp-batch-refresh" ${b.running ? 'disabled' : ''}>${b.loading ? '读取中...' : '🔄 刷新'}</button>
+            </div>
+            ${b.loading ? `
+              <div class="bp-muted" style="text-align:center;padding:10px 0;">⏳ 正在读取分 P / 合集 / 选集目录...</div>
+            ` : b.loadError ? `
+              <div class="bp-alert" style="margin:0;">${escapeHtml(b.loadError)}</div>
+            ` : activeGroup ? `
+              ${b.groups.length > 1 ? `
+                <div class="bp-batch-groups">
+                  ${b.groups.map((g) => `
+                    <button class="bp-btn bp-btn-sm ${g.key === activeGroup.key ? 'bp-btn-primary' : ''}" data-batch-group="${escapeHtml(g.key)}" ${b.running ? 'disabled' : ''}>${escapeHtml(g.label)}</button>
+                  `).join('')}
+                </div>
+              ` : ''}
+              <div class="bp-batch-toolbar">
+                <div class="bp-btn-group" style="gap:4px;">
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-all" ${b.running ? 'disabled' : ''}>全选</button>
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-inv" ${b.running ? 'disabled' : ''}>反选</button>
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-after" ${b.running ? 'disabled' : ''}>从当前往后</button>
+                  <button class="bp-btn bp-btn-sm" id="bp-batch-none" ${b.running ? 'disabled' : ''}>清空</button>
+                </div>
+                <span class="bp-muted" id="bp-batch-count">已选 ${selectedCount} / ${activeGroup.items.length} 集</span>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
+                <select class="bp-select" id="bp-batch-mode" ${b.running ? 'disabled' : ''}>
+                  <option value="merged" ${b.mode === 'merged' ? 'selected' : ''}>🎬 音画合一 MP4</option>
+                  <option value="audio" ${b.mode === 'audio' ? 'selected' : ''}>🎵 仅纯音频</option>
+                  <option value="video" ${b.mode === 'video' ? 'selected' : ''}>🎞️ 仅纯视频</option>
+                </select>
+                ${b.mode === 'audio' ? `
+                  <select class="bp-select" id="bp-batch-spec" ${b.running ? 'disabled' : ''}>
+                    <option value="192k" ${b.audioPref === '192k' ? 'selected' : ''}>192K M4A (推荐)</option>
+                    <option value="best" ${b.audioPref === 'best' ? 'selected' : ''}>最高音质 (含 FLAC)</option>
+                    <option value="132k" ${b.audioPref === '132k' ? 'selected' : ''}>132K M4A (省空间)</option>
+                  </select>
+                ` : `
+                  <select class="bp-select" id="bp-batch-spec" ${b.running ? 'disabled' : ''}>
+                    <option value="best" ${b.targetQn === 'best' ? 'selected' : ''}>最高可用画质</option>
+                    <option value="120" ${b.targetQn === '120' ? 'selected' : ''}>4K 超清 (上限)</option>
+                    <option value="116" ${b.targetQn === '116' ? 'selected' : ''}>1080P 60帧</option>
+                    <option value="112" ${b.targetQn === '112' ? 'selected' : ''}>1080P+ 高码率</option>
+                    <option value="80" ${b.targetQn === '80' ? 'selected' : ''}>1080P 高清</option>
+                    <option value="64" ${b.targetQn === '64' ? 'selected' : ''}>720P 高清</option>
+                    <option value="32" ${b.targetQn === '32' ? 'selected' : ''}>480P 清晰</option>
+                  </select>
+                `}
+              </div>
+              <div class="bp-batch-list">
+                ${activeGroup.items.map((it) => {
+                  const st = b.itemStates[it.id];
+                  const stCls = st?.status === 'done' ? 'is-done' : (st?.status === 'error' || st?.status === 'cancelled') ? 'is-err' : st?.status === 'running' ? 'is-run' : '';
+                  const checked = b.selectedIds.has(it.id);
+                  return `
+                    <label class="bp-batch-item ${it.isCurrent ? 'is-current' : ''}">
+                      <input type="checkbox" class="bp-batch-chk" data-item-id="${escapeHtml(it.id)}" ${checked ? 'checked' : ''} ${b.running ? 'disabled' : ''} />
+                      <span class="bp-batch-badge">${escapeHtml(it.badge)}</span>
+                      <span class="bp-batch-title" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</span>
+                      ${it.vipBadge ? `<span class="bp-batch-vip">${escapeHtml(it.vipBadge)}</span>` : ''}
+                      ${it.duration ? `<span class="bp-batch-dur">${formatTime(it.duration)}</span>` : ''}
+                      <span class="bp-batch-status ${stCls}" data-batch-status="${escapeHtml(it.id)}" title="${escapeHtml(st?.error || '')}">${escapeHtml(st?.text || '')}</span>
+                    </label>
+                  `;
+                }).join('')}
+              </div>
+              <div class="bp-btn-group" style="flex-direction:column; gap:6px;">
+                <button class="bp-btn bp-btn-primary" id="bp-batch-start" ${(selectedCount === 0 || task.active) ? 'disabled' : ''}>
+                  🚀 开始批量下载 (${selectedCount} 集)
+                </button>
+                ${!task.active && retryableCount > 0 ? `
+                  <button class="bp-btn bp-btn-blue bp-btn-sm" id="bp-batch-retry">
+                    🔄 重试失败/取消项 (${retryableCount} 集)
+                  </button>
+                ` : ''}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
 
         <div class="bp-card">
           <div class="bp-card-title"><span>🧰 快捷提取</span></div>
@@ -1093,22 +1191,111 @@
       };
       body.querySelector('#bp-dl-clean-url')?.addEventListener('click', () => copyLink(false));
       body.querySelector('#bp-dl-time-url')?.addEventListener('click', () => copyLink(true));
+
+      // 批量下载队列事件绑定
+      const refreshBatchCount = () => {
+        if (!activeGroup) return;
+        const cnt = activeGroup.items.filter((it) => b.selectedIds.has(it.id)).length;
+        const cntEl = body.querySelector('#bp-batch-count');
+        if (cntEl) cntEl.textContent = `已选 ${cnt} / ${activeGroup.items.length} 集`;
+        const startBtn = body.querySelector('#bp-batch-start');
+        if (startBtn) {
+          startBtn.textContent = `🚀 开始批量下载 (${cnt} 集)`;
+          startBtn.disabled = cnt === 0 || dl.task.active;
+        }
+      };
+
+      body.querySelector('#bp-batch-refresh')?.addEventListener('click', () => {
+        dl.batch.loadError = '';
+        dl.resolveBatchCatalog({ force: true });
+      });
+      body.querySelectorAll('[data-batch-group]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          b.activeGroupKey = btn.dataset.batchGroup;
+          b.selectedIds = new Set();
+          b.itemStates = {};
+          const nextGroup = dl.getActiveBatchGroup();
+          const cur = nextGroup?.items.find((it) => it.isCurrent) || nextGroup?.items[0];
+          if (cur) b.selectedIds.add(cur.id);
+          this.renderDownloadTab(body);
+        });
+      });
+      body.querySelector('#bp-batch-all')?.addEventListener('click', () => {
+        if (!activeGroup) return;
+        activeGroup.items.forEach((it) => b.selectedIds.add(it.id));
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => { chk.checked = true; });
+        refreshBatchCount();
+      });
+      body.querySelector('#bp-batch-none')?.addEventListener('click', () => {
+        b.selectedIds.clear();
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => { chk.checked = false; });
+        refreshBatchCount();
+      });
+      body.querySelector('#bp-batch-inv')?.addEventListener('click', () => {
+        if (!activeGroup) return;
+        activeGroup.items.forEach((it) => {
+          if (b.selectedIds.has(it.id)) b.selectedIds.delete(it.id);
+          else b.selectedIds.add(it.id);
+        });
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => {
+          chk.checked = b.selectedIds.has(chk.dataset.itemId);
+        });
+        refreshBatchCount();
+      });
+      body.querySelector('#bp-batch-after')?.addEventListener('click', () => {
+        if (!activeGroup) return;
+        const startIdx = Math.max(0, activeGroup.items.findIndex((it) => it.isCurrent));
+        b.selectedIds.clear();
+        activeGroup.items.slice(startIdx).forEach((it) => b.selectedIds.add(it.id));
+        body.querySelectorAll('.bp-batch-chk').forEach((chk) => {
+          chk.checked = b.selectedIds.has(chk.dataset.itemId);
+        });
+        refreshBatchCount();
+      });
+      body.querySelectorAll('.bp-batch-chk').forEach((chk) => {
+        chk.addEventListener('change', (e) => {
+          const id = e.target.dataset.itemId;
+          if (e.target.checked) b.selectedIds.add(id);
+          else b.selectedIds.delete(id);
+          refreshBatchCount();
+        });
+      });
+      body.querySelector('#bp-batch-mode')?.addEventListener('change', (e) => {
+        b.mode = e.target.value;
+        this.renderDownloadTab(body);
+      });
+      body.querySelector('#bp-batch-spec')?.addEventListener('change', (e) => {
+        if (b.mode === 'audio') b.audioPref = e.target.value;
+        else b.targetQn = e.target.value;
+      });
+      body.querySelector('#bp-batch-start')?.addEventListener('click', () => dl.startBatchDownload({ retryFailedOnly: false }));
+      body.querySelector('#bp-batch-retry')?.addEventListener('click', () => dl.startBatchDownload({ retryFailedOnly: true }));
     },
 
     updateDownloadProgressDom() {
       if (!this.drawerOpen || this.activeTab !== 'download' || !this.shadow) return;
       const card = this.shadow.getElementById('bp-dl-progress-card');
-      if (!card) return;
-      const task = MediaDownloader.task;
-      card.style.display = task.active ? 'block' : 'none';
-      const stageEl = this.shadow.getElementById('bp-dl-stage');
-      const pctEl = this.shadow.getElementById('bp-dl-pct');
-      const barEl = this.shadow.getElementById('bp-dl-bar');
-      const detailEl = this.shadow.getElementById('bp-dl-detail');
-      if (stageEl) stageEl.textContent = task.stage;
-      if (pctEl) pctEl.textContent = `${task.percent}%`;
-      if (barEl) barEl.style.width = `${task.percent}%`;
-      if (detailEl) detailEl.textContent = task.detail;
+      if (card) {
+        const task = MediaDownloader.task;
+        card.style.display = task.active ? 'block' : 'none';
+        const stageEl = this.shadow.getElementById('bp-dl-stage');
+        const pctEl = this.shadow.getElementById('bp-dl-pct');
+        const barEl = this.shadow.getElementById('bp-dl-bar');
+        const detailEl = this.shadow.getElementById('bp-dl-detail');
+        if (stageEl) stageEl.textContent = task.stage;
+        if (pctEl) pctEl.textContent = `${task.percent}%`;
+        if (barEl) barEl.style.width = `${task.percent}%`;
+        if (detailEl) detailEl.textContent = task.detail;
+      }
+      // 同步原地刷新批量队列各分集状态角标，不破坏滚动位置
+      const states = MediaDownloader.batch.itemStates;
+      this.shadow.querySelectorAll('[data-batch-status]').forEach((el) => {
+        const st = states[el.dataset.batchStatus];
+        const nextText = st?.text || '';
+        if (el.textContent !== nextText) el.textContent = nextText;
+        el.className = `bp-batch-status${st?.status === 'done' ? ' is-done' : (st?.status === 'error' || st?.status === 'cancelled') ? ' is-err' : st?.status === 'running' ? ' is-run' : ''}`;
+        if (st?.error) el.title = st.error;
+      });
     },
 
     // ---------- Tab 4: 圆角毛玻璃美化包 ----------
@@ -1782,7 +1969,17 @@
           ${toggleRow('bp-set-auto-capture', '💾 自动同步当前账号', '打开 B 站时自动保存/更新当前已登录账号凭证', s.autoCaptureAccount)}
           ${toggleRow('bp-set-native-rate', '⚡ 注入 B 站原生倍速菜单', '将自定义倍速直接显示在播放器右下角倍速列表中', s.injectNativeRateMenu)}
           ${toggleRow('bp-set-auto-quality', '📺 自动选择最高可用画质', '打开视频自动切换当前账号权限内的最高清晰度', s.autoBestQuality)}
-          ${toggleRow('bp-set-wheel-vol', '🔊 播放器滚轮调节音量', '鼠标悬停视频画面时上下滚轮快速调节音量', s.wheelVolume)}
+          <div class="bp-toggle-row">
+            <div>
+              <div class="bp-toggle-label">🔊 播放器滚轮调节音量</div>
+              <div class="bp-toggle-desc">默认仅全屏与网页全屏生效，普通/宽屏模式正常下滑看评论区</div>
+            </div>
+            <select class="bp-select" id="bp-set-wheel-mode">
+              <option value="fullscreen" ${(s.wheelVolume && s.wheelVolumeFullOnly !== false) ? 'selected' : ''}>仅全屏 / 网页全屏</option>
+              <option value="always" ${(s.wheelVolume && s.wheelVolumeFullOnly === false) ? 'selected' : ''}>所有模式均生效</option>
+              <option value="off" ${!s.wheelVolume ? 'selected' : ''}>关闭</option>
+            </select>
+          </div>
           ${toggleRow('bp-set-dock', '🧲 悬浮胶囊闲置半透明贴边', '减少对屏幕右侧内容的视觉占用', s.autoDockPill)}
         </div>
 
@@ -1880,7 +2077,12 @@
         PlayerEngine.autoQualityDoneForUrl = '';
         PlayerEngine.applyAutoBestQuality();
       });
-      bindToggle('bp-set-wheel-vol', 'wheelVolume');
+      body.querySelector('#bp-set-wheel-mode')?.addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (val === 'fullscreen') Store.saveSettings({ wheelVolume: true, wheelVolumeFullOnly: true });
+        else if (val === 'always') Store.saveSettings({ wheelVolume: true, wheelVolumeFullOnly: false });
+        else Store.saveSettings({ wheelVolume: false });
+      });
       bindToggle('bp-set-dock', 'autoDockPill', () => this.updatePill());
 
       body.querySelector('#bp-cfg-export')?.addEventListener('click', () => {

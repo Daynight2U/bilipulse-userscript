@@ -2,6 +2,17 @@
 
 All notable changes to **BiliPulse** are documented in this file.
 
+## [1.7.0] - 2026-12-28
+
+### Added
+- **Multi-P / Collection / Bangumi / Playlist Batch Download Queue (`MediaDownloader`)**:
+  - Automatically discovers multi-P `pages`, `ugc_season` collections, Bangumi `episodes`, and `/list/` or `/medialist/play/` playlists with zero extra dependencies.
+  - Provides quick selection (`全选` / `反选` / `从当前往后` / `清空`), format targets (`音画合一 MP4` / `仅纯音频` / `仅纯视频`), quality caps, sequential low-memory execution reusing Worker fMP4 muxing + chunked `Range` resume + integrity checks, optional `showDirectoryPicker` direct-to-disk saving, per-episode live status badges, instant cancellation, and one-click `重试失败/取消项`.
+  - Properly selects M4A over FLAC (`30251`) when muxing MP4 so output remains ISO-BMFF compliant, while still allowing FLAC downloads in audio-only mode; added `aid` fallback for `av`-only collection entries.
+
+### Fixed
+- **Wheel Volume Scope (`wheelVolumeFullOnly`)**: Mouse-wheel volume adjustment over the player now activates **only in Fullscreen and Web Fullscreen** by default, so scrolling over the video in normal or wide mode smoothly scrolls down to the comment section. Added a 3-mode selector in Settings (`仅全屏 / 网页全屏` / `所有模式均生效` / `关闭`).
+
 ## [1.6.2] - 2026-12-27
 
 ### Fixed
