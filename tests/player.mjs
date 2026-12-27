@@ -116,4 +116,41 @@ describe('P · Chromium 播放器最小页面', () => {
       return media.playbackRate === rate;
     }), true);
   });
+
+  test('延迟加载的顶部插件提示自动关闭，不触碰其他通知', async () => {
+    const result = await page.evaluate(async () => {
+      const clicks = [];
+      for (const msg of ['其他通知', '检测到您的页面展示可能受到浏览器插件影响，建议您将当前页面加入插件白名单，以保障您的浏览体验']) {
+        const bar = document.createElement('div');
+        bar.style.cssText = 'position:fixed;inset:0 0 auto;height:30px';
+        bar.innerHTML = '<span></span><button class="notice-close">×</button>';
+        bar.querySelector('span').textContent = msg;
+        bar.querySelector('button').onclick = () => { clicks.push(msg); bar.remove(); };
+        document.body.append(bar);
+      }
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      return clicks;
+    });
+    assert.equal(result.length, 1);
+    assert.match(result[0], /插件白名单/);
+  });
+
+  test('黑色占位层随播放器圆角裁切，网页全屏与全屏解除裁切', async () => {
+    const modes = await page.evaluate(() => {
+      const outer = document.createElement('div');
+      outer.id = 'playerWrap';
+      outer.style.cssText = 'position:fixed;top:120px;left:30px;width:400px;height:225px;background:black';
+      outer.innerHTML = '<div style="background:black"><div class="bpx-player-container" style="height:225px"><div class="bpx-player-video-area"></div></div></div>';
+      document.body.append(outer);
+      const container = outer.querySelector('.bpx-player-container');
+      return ['normal', 'wide', 'web', 'full'].map(mode => {
+        container.dataset.screen = mode;
+        const style = getComputedStyle(outer);
+        return [style.borderTopLeftRadius, style.overflow, outer.contains(document.elementFromPoint(31, 121)),
+          outer.contains(document.elementFromPoint(429, 121)), outer.contains(document.elementFromPoint(230, 200))];
+      });
+    });
+    for (const mode of modes.slice(0, 2)) assert.deepEqual(mode, ['14px', 'clip', false, false, true]);
+    for (const mode of modes.slice(2)) assert.deepEqual(mode, ['0px', 'visible', true, true, true]);
+  });
 });

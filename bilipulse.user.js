@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.2.2
+// @version      1.2.3
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
 // @author       Daynight2U
@@ -1511,14 +1511,16 @@
         `
         : '';
 
+      const framedPlayer = ':has(.bpx-player-container):not(:has([data-screen="full"], [data-screen="web"], :fullscreen)):not(:fullscreen)';
+      const shadowTarget = `#playerWrap${framedPlayer}, #bilibili-player${framedPlayer}:not(#playerWrap *), .bpx-player-container:not(#playerWrap *, #bilibili-player *, [data-screen="full"], [data-screen="web"])`;
       const playerShadowCss = s.glassPlayerGlow
         ? `
-          .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) {
+          ${shadowTarget} {
             box-shadow: 0 20px 50px -12px rgba(15, 23, 42, ${isDark ? '0.62' : '0.22'}), 0 0 0 1px ${preset.accentSoft}, 0 0 24px ${preset.accentSoft} !important;
           }
         `
         : `
-          .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) {
+          ${shadowTarget} {
             box-shadow: 0 18px 46px -12px rgba(15, 23, 42, ${isDark ? '0.60' : '0.20'}), 0 0 0 1px ${isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)'} !important;
           }
         `;
@@ -1708,9 +1710,11 @@
         /* ==============================================================
            播放器完整四角圆角修复：clip-path 精准裁切硬件加速视频层顶角
            ============================================================== */
-        #playerWrap,
-        #bilibili-player {
+        /* 视频层之外还有站点的黑色占位层。外框透明，内部包装层一并裁切。 */
+        :is(#playerWrap, #bilibili-player, .player-wrap, .bpx-player-root)${framedPlayer} {
           border-radius: var(--bp-glass-r) !important;
+          background: transparent !important;
+          overflow: clip !important;
         }
         .bpx-player-container:not([data-screen="full"]):not([data-screen="web"]) {
           border-radius: var(--bp-glass-r) !important;
@@ -3637,11 +3641,25 @@
 
     startObserver() {
       let scheduled = false;
-      const observer = new MutationObserver(() => {
+      const notices = new Set([document.body]);
+      const dismissNotices = () => {
+        for (const node of notices) {
+          if (node?.isConnected) PageEnhancer.dismissPluginNotice(node);
+        }
+        notices.clear();
+      };
+      requestAnimationFrame(dismissNotices);
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.textContent?.includes('浏览器插件影响')) notices.add(node);
+          }
+        }
         if (scheduled) return;
         scheduled = true;
         requestAnimationFrame(() => {
           scheduled = false;
+          dismissNotices();
           const settings = Store.getSettings();
           this.injectNativeRateMenu(settings);
           if (settings.autoCloseLoginModal) {
@@ -4449,6 +4467,37 @@
         (document.head || document.documentElement).appendChild(this.styleEl);
       }
       this.styleEl.textContent = rules.join('\n');
+    },
+
+    dismissPluginNotice(node) {
+      if (!node || (node.nodeType !== 1 && node.nodeType !== 3)) return;
+      const hint = '浏览器插件影响';
+      if (!node.textContent?.includes(hint)) return;
+      const root = node.nodeType === 3 ? node.parentElement : node;
+      if (!root || root.closest('script, style, textarea, [contenteditable="true"]')) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        if (!walker.currentNode.data.includes(hint)) continue;
+        let bar = walker.currentNode.parentElement;
+        if (bar.closest('script, style, textarea, [contenteditable="true"]')) continue;
+        for (let depth = 0; depth < 5 && bar && bar !== document.body; depth++, bar = bar.parentElement) {
+          const text = bar.textContent.replace(/\s/g, '');
+          if (text.length > 120) break;
+          if (!text.includes('检测到您的页面展示可能受到浏览器插件影响') || !text.includes('插件白名单')) continue;
+          const rect = bar.getBoundingClientRect();
+          if (rect.top < -10 || rect.top > 100 || rect.height > 80 || rect.height === 0) continue;
+          const close = bar.querySelector('[class*="close" i], [aria-label="关闭"], [title="关闭"]');
+          if (close && !close.closest('a[href]')) {
+            close.click();
+            return;
+          }
+          // 无可辨识关闭按钮时，仅隐藏横跨页顶的提示条，避免误点白名单链接。
+          if (rect.width >= window.innerWidth * 0.85 && bar !== document.documentElement) {
+            bar.style.setProperty('display', 'none', 'important');
+            return;
+          }
+        }
+      }
     },
 
     dismissLoginModal() {
