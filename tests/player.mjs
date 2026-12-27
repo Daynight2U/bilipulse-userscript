@@ -8,11 +8,13 @@ const source = readFileSync(new URL('../bilipulse.user.js', import.meta.url), 'u
 const pwPath = process.env.BP_PLAYWRIGHT || 'playwright';
 describe('P · Chromium 播放器最小页面', () => {
   let browser, page;
-  after(async () => { await browser?.close(); });
+  const errors = [];
+  after(async () => { await browser?.close(); assert.deepEqual([...new Set(errors)], []); });
   before(async () => {
     const { chromium } = createRequire(import.meta.url)(pwPath);
     browser = await chromium.launch({ headless: true, executablePath: process.env.BP_CHROMIUM || undefined });
     page = await browser.newPage();
+    page.on('pageerror', err => errors.push(err.message));
     const items = [2, 1.5, 1.25, 1, 0.75, 0.5].map(x =>
       '<li class="bpx-player-ctrl-playbackrate-menu-item" data-value="' + x + '">' + x + '</li>').join('');
     const html = '<!doctype html><html><body><div id="bilibili-player"><video></video>' +
@@ -64,7 +66,7 @@ describe('P · Chromium 播放器最小页面', () => {
       await video.play();
       video.currentTime = 2;
       window.savedResolve = testDownloader.resolveCurrentVideo;
-      testDownloader.resolveCurrentVideo = async () => ({ audios: [{ ext: 'm4a', urls: [url] }] });
+      testDownloader.resolveCurrentVideo = async () => ({ audios: [{ ext: 'm4a', urls: ['https://test.invalid/broken.m4a', url] }] });
     });
     const btn = page.locator('.bp-listen');
     assert.equal(await btn.count(), 1);
@@ -90,6 +92,13 @@ describe('P · Chromium 播放器最小页面', () => {
     }));
   });
 
+  test('DOM 变化后无未捕获的运行时异常', async () => {
+    await page.evaluate(async () => {
+      document.body.append(document.createElement('aside'));
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    assert.deepEqual([...new Set(errors)], []);
+  });
   test('P1 · 闲置时不持续重写倍速标签', async t => {
     const stats = await page.evaluate(async () => {
       const before = labelChanges, reads = readCount;
@@ -136,6 +145,38 @@ describe('P · Chromium 播放器最小页面', () => {
     assert.deepEqual(result.native, [2, 1.5, 1.25, 1, 0.75, 0.5]);
     assert.ok(result.before > 0);
     assert.equal(result.after, result.before);
+  });
+
+  test('登录弹窗延迟挂载时仍能按开关自动关闭', async () => {
+    assert.equal(await page.evaluate(async () => {
+      const toggle = document.getElementById('bilipulse-host').shadowRoot.getElementById('bp-set-close-login');
+      toggle.click();
+      const popup = document.createElement('div');
+      popup.innerHTML = '<button class="bili-mini-close-icon"></button>';
+      popup.firstChild.onclick = () => popup.remove();
+      document.body.append(popup);
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      toggle.click();
+      return !popup.isConnected;
+    }), true);
+  });
+  test('独立音轨全部失败时恢复按钮且不暂停原视频', async () => {
+    await page.evaluate(() => {
+      window.pauseCount = 0;
+      const video = document.querySelector('video');
+      video.pause = () => pauseCount++;
+      testDownloader.resolveCurrentVideo = async () => ({ audios: [{
+        ext: 'm4a', urls: ['https://test.invalid/broken1', 'https://test.invalid/broken2']
+      }] });
+    });
+    await page.locator('.bp-listen').click();
+    await page.waitForFunction(() => document.querySelector('.bp-listen').textContent === '听视频', null, { timeout: 3000 });
+    assert.equal(await page.evaluate(() => {
+      testDownloader.resolveCurrentVideo = window.savedResolve;
+      delete document.querySelector('video').pause;
+      return pauseCount;
+    }), 0);
+    assert.equal(await page.locator('.bp-listen-panel').count(), 0);
   });
 
   test('自定义档位、原生档位和冲刺显示均可同步', async () => {
@@ -188,6 +229,18 @@ describe('P · Chromium 播放器最小页面', () => {
     });
     assert.equal(result.length, 1);
     assert.match(result[0], /插件白名单/);
+  });
+
+  test('播放器移除后重新挂载，控件只注入一次', async () => {
+    await page.evaluate(async () => {
+      const player = document.querySelector('#bilibili-player');
+      player.remove();
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      player.querySelector('.bp-listen')?.remove();
+      document.body.append(player);
+    });
+    await page.waitForSelector('.bp-listen', { timeout: 2000 });
+    assert.equal(await page.locator('.bp-listen').count(), 1);
   });
 
   test('黑色占位层随播放器圆角裁切，网页全屏与全屏解除裁切', async () => {

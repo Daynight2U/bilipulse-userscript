@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.3.0
+// @version      1.3.1
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
 // @author       Daynight2U
@@ -2967,10 +2967,6 @@
       this.installHotkeys();
       this.startObserver();
       this.tryRestoreResumeState();
-
-      // 初次进入页面同步检查
-      setTimeout(() => this.tickAttach(), 400);
-      setInterval(() => this.tickAttach(), 1200);
     },
 
     getMediaElement() {
@@ -3022,7 +3018,7 @@
       const player = media?.closest?.('.bpx-player-container, #bilibili-player');
       const anchor = player?.querySelector('.bpx-player-ctrl-playbackrate, .bpx-player-ctrl-volume');
       const session = this.listenSession;
-      if (session && (session.media !== media || !session.button.isConnected || session.key !== UrlCleaner.getVideoKey())) {
+      if (session && (session.media !== media || !session.button.isConnected || this.listenLayout?.anchor !== anchor || session.key !== UrlCleaner.getVideoKey())) {
         this.stopListening(session.media === media);
       }
       if (this.listenLayout && (!this.listenLayout.button.isConnected || this.listenLayout.anchor !== anchor)) {
@@ -3081,8 +3077,8 @@
       events.abort();
       button.textContent = '听视频';
       button.setAttribute('aria-pressed', 'false');
-      const time = audio.currentTime;
-      const resume = !audio.paused || session.starting;
+      const time = audio.readyState ? audio.currentTime : session.position;
+      const resume = !audio.paused || session.starting || session.playing;
       audio.pause();
       audio.removeAttribute('src');
       audio.load();
@@ -3105,7 +3101,6 @@
       const current = () => this.listenSession === session && media.isConnected && session.key === UrlCleaner.getVideoKey();
       const fail = () => {
         if (!current()) return;
-        if (session.active && audio.error) session.starting = session.playing;
         this.stopListening(true);
         UIManager.toast('独立音轨不可用，已返回视频', 'warn');
       };
@@ -3126,32 +3121,56 @@
           audio.volume = media.volume;
           audio.muted = media.muted;
         };
-        const timeout = setTimeout(fail, 15000);
-        events.signal.addEventListener('abort', () => clearTimeout(timeout));
-        audio.addEventListener('error', fail, options);
-        audio.addEventListener('loadedmetadata', async () => {
+        const urls = [...new Set(track.urls.filter(Boolean))];
+        let attempt = 0;
+        let timeout;
+        session.position = media.currentTime;
+        const retry = () => {
           if (!current()) return;
-          try {
-            sync();
-            audio.currentTime = media.currentTime;
-            session.starting = !media.paused;
-            session.active = true;
-            media.pause();
-            (player.querySelector('.bpx-player-video-area') || player).append(panel);
-            button.textContent = '看视频';
-            button.setAttribute('aria-pressed', 'true');
-            media.addEventListener('play', () => this.stopListening(true), options);
-            media.addEventListener('ratechange', sync, options);
-            media.addEventListener('volumechange', sync, options);
-            media.addEventListener('seeking', () => { audio.currentTime = media.currentTime; }, options);
-            audio.addEventListener('play', () => { session.playing = true; }, options);
-            audio.addEventListener('pause', () => { if (!audio.error) session.playing = false; }, options);
-            if (session.starting) await audio.play();
-            session.starting = false;
-            clearTimeout(timeout);
-          } catch { fail(); }
-        }, { ...options, once: true });
-        audio.src = track.urls[0];
+          clearTimeout(timeout);
+          if (session.active && audio.readyState > 0) session.position = audio.currentTime;
+          if (attempt >= urls.length) return fail();
+          const index = attempt++;
+          timeout = setTimeout(retry, 15000);
+          audio.onloadedmetadata = async () => {
+            if (!current() || index !== attempt - 1) return;
+            try {
+              sync();
+              audio.currentTime = session.active ? session.position : media.currentTime;
+              if (!session.active) {
+                session.position = media.currentTime;
+                session.starting = !media.paused;
+                session.active = true;
+                media.pause();
+                (player.querySelector('.bpx-player-video-area') || player).append(panel);
+                button.textContent = '看视频';
+                button.setAttribute('aria-pressed', 'true');
+                media.addEventListener('play', () => this.stopListening(true), options);
+                media.addEventListener('ratechange', sync, options);
+                media.addEventListener('volumechange', sync, options);
+                media.addEventListener('seeking', () => { audio.currentTime = media.currentTime; }, options);
+              }
+              if (session.starting || session.playing) await audio.play();
+              if (!current() || index !== attempt - 1) return;
+              session.starting = false;
+              clearTimeout(timeout);
+            } catch {
+              if (index === attempt - 1 && !audio.error) fail();
+            }
+          };
+          audio.src = urls[index];
+        };
+        events.signal.addEventListener('abort', () => {
+          clearTimeout(timeout);
+          audio.onloadedmetadata = null;
+        });
+        audio.addEventListener('play', () => { session.playing = true; }, options);
+        audio.addEventListener('pause', () => { if (!audio.error) session.playing = false; }, options);
+        audio.addEventListener('timeupdate', () => {
+          if (audio.readyState > 0) session.position = audio.currentTime;
+        }, options);
+        audio.addEventListener('error', retry, options);
+        retry();
       } catch { fail(); }
     },
 
@@ -3769,51 +3788,102 @@
       const wrap = (orig) =>
         function (...args) {
           const ret = orig.apply(this, args);
-          setTimeout(() => PlayerEngine.tickAttach(), 120);
+          PlayerEngine.schedulePlayerRefresh();
           return ret;
         };
       try {
         history.pushState = wrap(history.pushState);
         history.replaceState = wrap(history.replaceState);
-        window.addEventListener('popstate', () => setTimeout(() => this.tickAttach(), 120));
+        window.addEventListener('popstate', () => this.schedulePlayerRefresh());
       } catch {
         // ignore
       }
     },
 
     startObserver() {
-      let scheduled = false;
-      const notices = new Set([document.body]);
-      const dismissNotices = () => {
+      const root = document.body || document.documentElement;
+      const playerSelector = '.bpx-player-container, #bilibili-player';
+      const controls = 'video, bwp-video, .bpx-player-ctrl-playbackrate, .bpx-player-ctrl-volume, .bpx-player-ctrl-playbackrate-menu';
+      const contains = (node, selector) => node.nodeType === 1 &&
+        (node.matches(selector) || (node.childElementCount && node.querySelector(selector)));
+      let player, timer, frame;
+      const refresh = () => {
+        frame = 0;
+        clearTimeout(timer);
+        const next = this.getPlayerContainer();
+        if (next !== player) {
+          local.disconnect();
+          player = next;
+          if (player) local.observe(player, { childList: true, subtree: true });
+        }
+        if (player || this.listenLayout || this.nativeMenuBinding || location.href !== this.lastUrl) {
+          this.tickAttach();
+        }
+        if (player) timer = setTimeout(refresh, document.hidden ? 30000 : 5000);
+      };
+      const schedule = () => {
+        if (!frame) frame = requestAnimationFrame(refresh);
+      };
+      this.schedulePlayerRefresh = schedule;
+      const local = new MutationObserver(records => {
+        if (frame || document.hidden) return;
+        for (const record of records) {
+          if (record.target.matches('.bpx-player-ctrl-playbackrate-menu') ||
+              [...record.addedNodes, ...record.removedNodes].some(node => contains(node, controls))) {
+            schedule();
+            break;
+          }
+        }
+      });
+      document.addEventListener('visibilitychange', () => {
+        cancelAnimationFrame(frame);
+        refresh();
+      });
+      refresh();
+
+      // 全站只筛选播放器挂载、登录弹窗和顶部提示，不读取整棵新增子树的文本。
+      const login = '.bili-mini-close-icon, .login-tip .close-btn, .unlogin-popover .close';
+      let pending = false;
+      const notices = new Set([root]);
+      const flush = () => {
+        pending = false;
         for (const node of notices) {
-          if (node?.isConnected) PageEnhancer.dismissPluginNotice(node);
+          if (node.isConnected) PageEnhancer.dismissPluginNotice(node);
         }
         notices.clear();
+        if (PageEnhancer.autoCloseLoginModal) {
+          PageEnhancer.dismissLoginModal();
+        }
       };
-      requestAnimationFrame(dismissNotices);
-      const observer = new MutationObserver((records) => {
-        for (const record of records) {
-          for (const node of record.addedNodes) {
-            if (node.textContent?.includes('浏览器插件影响')) notices.add(node);
+      const queue = () => {
+        if (!pending) {
+          pending = true;
+          requestAnimationFrame(flush);
+        }
+      };
+      queue();
+      new MutationObserver(records => {
+        if (player && !player.isConnected) schedule();
+        for (const { target, addedNodes } of records) {
+          if (!addedNodes.length) continue;
+          const inside = player?.contains(target);
+          if (inside && !PageEnhancer.autoCloseLoginModal) continue;
+          for (const node of addedNodes) {
+            if (!player && contains(node, playerSelector)) schedule();
+            if (PageEnhancer.autoCloseLoginModal && contains(node, login)) queue();
+            if (inside) continue;
+            if (node.nodeType === 3 ? node.data.includes('浏览器插件影响') :
+                node.nodeType === 1 && (target === root || target.closest('header, .bili-header') ||
+                  node.matches('[class*="notice" i], [class*="warning" i], [class*="tip" i]') ||
+                  node.firstElementChild?.firstChild?.nodeValue?.includes('浏览器插件影响') ||
+                  node.firstChild?.nodeValue?.includes('浏览器插件影响'))) {
+              if (notices.size < 32) notices.add(node);
+              else { notices.clear(); notices.add(root); }
+              queue();
+            }
           }
         }
-        if (scheduled) return;
-        scheduled = true;
-        requestAnimationFrame(() => {
-          scheduled = false;
-          dismissNotices();
-          const settings = Store.getSettings();
-          this.injectNativeRateMenu(settings);
-      this.attachListenButton(media);
-          if (settings.autoCloseLoginModal) {
-            PageEnhancer.dismissLoginModal();
-          }
-        });
-      });
-      observer.observe(document.body || document.documentElement, {
-        childList: true,
-        subtree: true,
-      });
+      }).observe(root, { childList: true, subtree: true });
     },
 
     stopSprint() {
@@ -4553,6 +4623,7 @@
 
     apply() {
       const s = Store.getSettings();
+      this.autoCloseLoginModal = s.autoCloseLoginModal;
       const rules = [`
         button.bp-listen {
           display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
@@ -7161,7 +7232,7 @@
       bindToggle('bp-set-right-promo', 'hideRightPromo', () => PageEnhancer.apply());
       bindToggle('bp-set-dl-tip', 'hideDownloadTip', () => PageEnhancer.apply());
       bindToggle('bp-set-end-overlay', 'hideEndOverlay', () => PageEnhancer.apply());
-      bindToggle('bp-set-close-login', 'autoCloseLoginModal');
+      bindToggle('bp-set-close-login', 'autoCloseLoginModal', () => PageEnhancer.apply());
     },
   };
 
