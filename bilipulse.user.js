@@ -2,9 +2,9 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.4.0
-// @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
-// @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
+// @version      1.6.0
+// @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（本地扫码添号永不互踢、静默/保进度切、防误退）、0.1x~16x自由倍速与UP主独立记忆、高清视频与纯音频无损下载（WBI签名+Worker后台fMP4合并+分块续传+流式直写）、5套圆角毛玻璃美化、画中画、自定义快捷键冲突检测、首页/搜索关键词与UP主屏蔽、字幕搜索与听视频。
+// @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC downloader with Worker fMP4 muxer & chunked Range resume, glassmorphism themes, PiP, custom hotkeys, keyword/UP filter & subtitle search.
 // @author       Daynight2U
 // @homepageURL  https://github.com/Daynight2U/bilipulse-userscript
 // @supportURL   https://github.com/Daynight2U/bilipulse-userscript/issues
@@ -88,6 +88,17 @@
 
   const NATIVE_BILI_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+  const DEFAULT_HOTKEYS = {
+    toggleDrawer: 'Alt+KeyB',
+    openAccounts: 'Alt+KeyQ',
+    openDownload: 'Alt+KeyD',
+    togglePip: 'Alt+KeyP',
+    speedUp: 'KeyC',
+    speedDown: 'KeyX',
+    speedToggle: 'KeyZ',
+    screenshot: 'Shift+KeyS',
+  };
+
   const DEFAULT_SETTINGS = {
     // 多账号设置
     switchMode: 'silent', // 'silent' (零打断不刷新) | 'reload' (保进度重载同步)
@@ -117,6 +128,15 @@
     autoCloseLoginModal: false,
     autoDockPill: false,
     pillHidden: false,
+
+    // 下载引擎设置
+    chunkedDownload: true, // 大文件 (>=24MB) 自动分块 Range 下载并支持单块重试续传
+    useWorkerMux: true, // 优先在后台 Web Worker 中执行 fMP4 无损合并
+    preferStreamSave: false, // 实验性：使用 showSaveFilePicker 流式直写磁盘
+
+    // 自定义快捷键与首页屏蔽词
+    hotkeys: { ...DEFAULT_HOTKEYS },
+    filterKeywords: [],
 
     // 圆角毛玻璃美化包设置
     glassEnabled: true,
@@ -791,6 +811,133 @@
     },
   };
 
+  const HotkeyUtils = {
+    MODIFIER_CODES: new Set([
+      'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight',
+      'ShiftLeft', 'ShiftRight', 'MetaLeft', 'MetaRight',
+    ]),
+
+    ACTION_LABELS: {
+      toggleDrawer: '打开/关闭面板',
+      openAccounts: '快速切号面板',
+      openDownload: '音视频下载页',
+      togglePip: '切换画中画 (PiP)',
+      speedUp: '提高倍速',
+      speedDown: '降低倍速',
+      speedToggle: '1.0x ↔ 自定义倍速',
+      screenshot: '高清原画截图',
+      sprint: '长按冲刺倍速',
+      accountQuickSwitch: '秒切第 1~9 个账号',
+    },
+
+    normalizeCombo(raw) {
+      if (!raw || typeof raw !== 'string') return '';
+      const parts = raw.split('+').map((p) => p.trim()).filter(Boolean);
+      if (parts.length === 0) return '';
+      let ctrl = false, alt = false, shift = false, meta = false;
+      let code = '';
+      for (const p of parts) {
+        const lower = p.toLowerCase();
+        if (lower === 'ctrl' || lower === 'control') ctrl = true;
+        else if (lower === 'alt' || lower === 'option') alt = true;
+        else if (lower === 'shift') shift = true;
+        else if (lower === 'meta' || lower === 'cmd' || lower === 'command') meta = true;
+        else code = p;
+      }
+      if (!code || this.MODIFIER_CODES.has(code)) return '';
+      const out = [];
+      if (ctrl) out.push('Ctrl');
+      if (alt) out.push('Alt');
+      if (shift) out.push('Shift');
+      if (meta) out.push('Meta');
+      out.push(code);
+      return out.join('+');
+    },
+
+    fromKeyboardEvent(e) {
+      if (!e || !e.code || this.MODIFIER_CODES.has(e.code)) return '';
+      const out = [];
+      if (e.ctrlKey) out.push('Ctrl');
+      if (e.altKey) out.push('Alt');
+      if (e.shiftKey) out.push('Shift');
+      if (e.metaKey) out.push('Meta');
+      out.push(e.code);
+      return out.join('+');
+    },
+
+    matches(e, combo) {
+      const norm = this.normalizeCombo(combo);
+      if (!norm || !e || !e.code) return false;
+      const parts = norm.split('+');
+      const code = parts[parts.length - 1];
+      const needCtrl = parts.includes('Ctrl');
+      const needAlt = parts.includes('Alt');
+      const needShift = parts.includes('Shift');
+      const needMeta = parts.includes('Meta');
+      return (
+        e.code === code &&
+        Boolean(e.ctrlKey) === needCtrl &&
+        Boolean(e.altKey) === needAlt &&
+        Boolean(e.shiftKey) === needShift &&
+        Boolean(e.metaKey) === needMeta
+      );
+    },
+
+    formatLabel(combo) {
+      const norm = this.normalizeCombo(combo);
+      if (!norm) return '未绑定';
+      const keyMap = {
+        Backquote: '`',
+        ArrowRight: '→',
+        ArrowLeft: '←',
+        ArrowUp: '↑',
+        ArrowDown: '↓',
+        BracketLeft: '[',
+        BracketRight: ']',
+        Space: 'Space',
+        Minus: '-',
+        Equal: '=',
+        Slash: '/',
+        Backslash: '\\',
+        Comma: ',',
+        Period: '.',
+        Semicolon: ';',
+        Quote: "'",
+      };
+      return norm.split('+').map((p) => {
+        if (keyMap[p]) return keyMap[p];
+        if (p.startsWith('Key')) return p.slice(3);
+        if (p.startsWith('Digit')) return p.slice(5);
+        return p;
+      }).join('+');
+    },
+
+    detectConflicts(hotkeys = {}, sprintKey = '') {
+      const map = new Map();
+      const add = (raw, action) => {
+        const norm = this.normalizeCombo(raw);
+        if (!norm) return;
+        if (!map.has(norm)) map.set(norm, []);
+        map.get(norm).push(action);
+      };
+      for (const [action, combo] of Object.entries(hotkeys || {})) {
+        add(combo, action);
+      }
+      if (sprintKey) add(sprintKey, 'sprint');
+      for (let i = 1; i <= 9; i++) {
+        const reserved = `Alt+Digit${i}`;
+        if (map.has(reserved)) map.get(reserved).push('accountQuickSwitch');
+      }
+      const conflicts = [];
+      for (const [combo, actions] of map.entries()) {
+        if (actions.length >= 2) {
+          conflicts.push({ combo, actions });
+        }
+      }
+      return conflicts;
+    },
+  };
+
   const UrlCleaner = {
     clean(rawUrl, appendSeconds = null) {
       try {
@@ -975,7 +1122,7 @@
   // 3.6 纯 JS ISO-BMFF (fMP4) 音视频本地无损合并引擎
   //     直接将 B 站 DASH 视频 .m4s + 音频 .m4s 在浏览器内无损封装为单文件 .mp4
   // ============================================================================
-  const Fmp4Muxer = (function () {
+  const Fmp4Muxer = (function buildFmp4Muxer() {
     function readU32(u8, off) {
       return (
         ((u8[off] << 24) | (u8[off + 1] << 16) | (u8[off + 2] << 8) | u8[off + 3]) >>> 0
@@ -1359,8 +1506,643 @@
       return concatBytes(chunks);
     }
 
-    return { mux, muxToChunks, muxAsync, parseBoxes };
+    function toOwnedArrayBuffer(input) {
+      if (input instanceof ArrayBuffer) return input;
+      if (ArrayBuffer.isView(input)) {
+        if (input.byteOffset === 0 && input.byteLength === input.buffer.byteLength) {
+          return input.buffer;
+        }
+        return input.buffer.slice(input.byteOffset, input.byteOffset + input.byteLength);
+      }
+      throw new Error('无效的音视频缓冲区');
+    }
+
+    async function muxInWorker(videoBuf, audioBuf, { signal = null, onProgress = null } = {}) {
+      checkAbort(signal);
+      const WorkerCtor = globalThis.Worker;
+      const BlobCtor = globalThis.Blob;
+      const UrlApi = globalThis.URL;
+      if (typeof WorkerCtor !== 'function' || typeof BlobCtor !== 'function' || typeof UrlApi?.createObjectURL !== 'function') {
+        const res = await muxAsync(videoBuf, audioBuf, { signal, onProgress });
+        return { ...res, usedWorker: false };
+      }
+
+      const workerCode = `
+        const Fmp4Muxer = (${buildFmp4Muxer.toString()})();
+        self.onmessage = async (ev) => {
+          const msg = ev.data;
+          if (!msg || msg.type !== 'mux') return;
+          try {
+            const vBuf = msg.videoBuf;
+            const aBuf = msg.audioBuf;
+            const { chunks, totalBytes } = await Fmp4Muxer.muxAsync(vBuf, aBuf, {
+              onProgress: (p) => self.postMessage({ type: 'progress', percent: p }),
+            });
+            const rawBuffers = new Set();
+            const descriptors = chunks.map((c) => {
+              if (c.buffer === vBuf) return { k: 'v', o: c.byteOffset, l: c.byteLength };
+              if (c.buffer === aBuf) return { k: 'a', o: c.byteOffset, l: c.byteLength };
+              const copy = (c.byteOffset === 0 && c.byteLength === c.buffer.byteLength)
+                ? c
+                : c.slice();
+              rawBuffers.add(copy.buffer);
+              return { k: 'r', d: copy };
+            });
+            self.postMessage(
+              { type: 'done', videoBuf: vBuf, audioBuf: aBuf, descriptors, totalBytes },
+              [vBuf, aBuf, ...rawBuffers]
+            );
+          } catch (err) {
+            self.postMessage({ type: 'error', message: err?.message || String(err) });
+          }
+        };
+        self.postMessage({ type: 'ready' });
+      `;
+
+      let blobUrl = '';
+      let worker = null;
+      const cleanup = () => {
+        if (worker) {
+          try { worker.terminate(); } catch {}
+          worker = null;
+        }
+        if (blobUrl) {
+          try { UrlApi.revokeObjectURL(blobUrl); } catch {}
+          blobUrl = '';
+        }
+      };
+
+      try {
+        blobUrl = UrlApi.createObjectURL(new BlobCtor([workerCode], { type: 'application/javascript' }));
+        worker = new WorkerCtor(blobUrl);
+      } catch {
+        cleanup();
+        const res = await muxAsync(videoBuf, audioBuf, { signal, onProgress });
+        return { ...res, usedWorker: false };
+      }
+
+      // CSP 安全握手：在 transfer 转移缓冲区前先确认 Worker 能正常启动
+      const ready = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          worker?.removeEventListener?.('message', onReadyMsg);
+          worker?.removeEventListener?.('error', onReadyErr);
+          signal?.removeEventListener?.('abort', onEarlyAbort);
+          resolve(ok);
+        };
+        const onReadyMsg = (ev) => {
+          if (ev.data?.type === 'ready') finish(true);
+        };
+        const onReadyErr = () => finish(false);
+        const onEarlyAbort = () => finish('aborted');
+        const timer = setTimeout(() => finish(false), 800);
+        worker.addEventListener('message', onReadyMsg);
+        worker.addEventListener('error', onReadyErr);
+        signal?.addEventListener?.('abort', onEarlyAbort, { once: true });
+      });
+
+      if (ready === 'aborted' || signal?.aborted) {
+        cleanup();
+        throw new Error('__ABORTED__');
+      }
+      if (!ready) {
+        cleanup();
+        const res = await muxAsync(videoBuf, audioBuf, { signal, onProgress });
+        return { ...res, usedWorker: false };
+      }
+
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('__ABORTED__'));
+        };
+        signal?.addEventListener?.('abort', onAbort, { once: true });
+
+        worker.onmessage = (ev) => {
+          const msg = ev.data;
+          if (!msg || settled) return;
+          if (msg.type === 'progress') {
+            onProgress?.(msg.percent);
+            return;
+          }
+          if (msg.type === 'done') {
+            settled = true;
+            signal?.removeEventListener?.('abort', onAbort);
+            const chunks = msg.descriptors.map((desc) => {
+              if (desc.k === 'v') return new Uint8Array(msg.videoBuf, desc.o, desc.l);
+              if (desc.k === 'a') return new Uint8Array(msg.audioBuf, desc.o, desc.l);
+              return desc.d;
+            });
+            cleanup();
+            onProgress?.(100);
+            resolve({ chunks, totalBytes: msg.totalBytes, usedWorker: true });
+            return;
+          }
+          if (msg.type === 'error') {
+            settled = true;
+            signal?.removeEventListener?.('abort', onAbort);
+            cleanup();
+            reject(new Error(msg.message || '后台合并失败'));
+          }
+        };
+
+        worker.onerror = (err) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener?.('abort', onAbort);
+          cleanup();
+          reject(new Error(err?.message || 'Worker 运行异常'));
+        };
+
+        const vTransfer = toOwnedArrayBuffer(videoBuf);
+        const aTransfer = toOwnedArrayBuffer(audioBuf);
+        worker.postMessage({ type: 'mux', videoBuf: vTransfer, audioBuf: aTransfer }, [vTransfer, aTransfer]);
+      });
+    }
+
+    return { mux, muxToChunks, muxAsync, muxInWorker, parseBoxes };
   })();
+
+  // ============================================================================
+  // 4. 存储管理 (GM Storage + 跨标签页监听)
+  // ============================================================================
+  const Store = {
+    getSettings() {
+      const saved = GM_getValue(STORAGE_KEYS.SETTINGS, {});
+      const merged = Object.assign({}, DEFAULT_SETTINGS, saved || {});
+      merged.speedPresets = SpeedUtils.normalizePresets(merged.speedPresets);
+      merged.currentSpeed = SpeedUtils.clamp(merged.currentSpeed);
+      merged.lastCustomSpeed = SpeedUtils.clamp(merged.lastCustomSpeed);
+      merged.sprintSpeed = SpeedUtils.clamp(merged.sprintSpeed);
+      merged.glassDisabledHosts = Array.isArray(merged.glassDisabledHosts)
+        ? [...new Set(merged.glassDisabledHosts.map((h) => String(h || '').trim()).filter(Boolean))]
+        : [];
+      merged.hotkeys = Object.assign(
+        {},
+        DEFAULT_HOTKEYS,
+        saved && typeof saved.hotkeys === 'object' && !Array.isArray(saved.hotkeys) ? saved.hotkeys : {}
+      );
+      merged.filterKeywords = Array.isArray(merged.filterKeywords)
+        ? merged.filterKeywords.map((k) => String(k || '').trim()).filter(Boolean)
+        : [];
+      if (!['minimal', 'balanced', 'rich'].includes(merged.glassPerfTier)) {
+        merged.glassPerfTier = DEFAULT_SETTINGS.glassPerfTier;
+      }
+      return merged;
+    },
+
+    saveSettings(patch) {
+      const next = Object.assign(this.getSettings(), patch);
+      next.speedPresets = SpeedUtils.normalizePresets(next.speedPresets);
+      next.glassDisabledHosts = Array.isArray(next.glassDisabledHosts)
+        ? [...new Set(next.glassDisabledHosts.map((h) => String(h || '').trim()).filter(Boolean))]
+        : [];
+      next.hotkeys = Object.assign(
+        {},
+        DEFAULT_HOTKEYS,
+        next.hotkeys && typeof next.hotkeys === 'object' && !Array.isArray(next.hotkeys) ? next.hotkeys : {}
+      );
+      next.filterKeywords = Array.isArray(next.filterKeywords)
+        ? next.filterKeywords.map((k) => String(k || '').trim()).filter(Boolean)
+        : [];
+      GM_setValue(STORAGE_KEYS.SETTINGS, next);
+      return next;
+    },
+
+    getAccounts() {
+      const list = GM_getValue(STORAGE_KEYS.ACCOUNTS, []);
+      return Array.isArray(list) ? list : [];
+    },
+
+    saveAccounts(accounts) {
+      GM_setValue(STORAGE_KEYS.ACCOUNTS, accounts);
+    },
+
+    getActiveUid() {
+      return String(GM_getValue(STORAGE_KEYS.ACTIVE_UID, '') || '');
+    },
+
+    setActiveUid(uid) {
+      GM_setValue(STORAGE_KEYS.ACTIVE_UID, String(uid || ''));
+    },
+
+    getVideoSpeed(videoKey) {
+      const map = GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {});
+      return map && typeof map[videoKey] === 'number' ? SpeedUtils.clamp(map[videoKey]) : null;
+    },
+
+    setVideoSpeed(videoKey, speed) {
+      const map = GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {};
+      map[videoKey] = SpeedUtils.clamp(speed);
+      // 最多保留最近 300 条单视频倍速记忆
+      const keys = Object.keys(map);
+      if (keys.length > 300) {
+        delete map[keys[0]];
+      }
+      GM_setValue(STORAGE_KEYS.VIDEO_SPEEDS, map);
+    },
+
+    getUploaderSpeed(mid) {
+      if (!mid) return null;
+      const map = GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {});
+      return map && typeof map[String(mid)] === 'number' ? SpeedUtils.clamp(map[String(mid)]) : null;
+    },
+
+    setUploaderSpeed(mid, speed) {
+      if (!mid) return;
+      const key = String(mid);
+      const map = GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {};
+      delete map[key];
+      map[key] = SpeedUtils.clamp(speed);
+      const keys = Object.keys(map);
+      if (keys.length > 300) {
+        delete map[keys[0]];
+      }
+      GM_setValue(STORAGE_KEYS.UPLOADER_SPEEDS, map);
+    },
+
+    getDiscoveryPrefs() {
+      const saved = GM_getValue(STORAGE_KEYS.DISCOVERY_PREFS, null);
+      return {
+        customTopics: Array.isArray(saved?.customTopics) ? saved.customTopics : [],
+        likedCategories: Array.isArray(saved?.likedCategories) ? saved.likedCategories : [],
+        dislikedCategories: Array.isArray(saved?.dislikedCategories) ? saved.dislikedCategories : [],
+        recentTopics: Array.isArray(saved?.recentTopics) ? saved.recentTopics : [],
+      };
+    },
+
+    saveDiscoveryPrefs(prefs) {
+      GM_setValue(STORAGE_KEYS.DISCOVERY_PREFS, prefs);
+    },
+
+    // 导出非敏感配置（绝不包含账号 Cookie / SESSDATA）
+    exportAllConfig() {
+      return {
+        app: APP_NAME,
+        version: '1.6.0',
+        exportedAt: new Date().toISOString(),
+        settings: this.getSettings(),
+        videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
+        uploaderSpeeds: GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {},
+        bookmarks: GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {},
+        discoveryPrefs: this.getDiscoveryPrefs(),
+      };
+    },
+
+    importAllConfig(jsonText) {
+      let data = null;
+      try {
+        data = typeof jsonText === 'string' ? JSON.parse(jsonText) : jsonText;
+      } catch (err) {
+        return { ok: false, error: `JSON 解析失败：${err.message}` };
+      }
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return { ok: false, error: '配置格式无效，必须为 JSON 对象' };
+      }
+      const imported = [];
+      if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+        const safePatch = {};
+        for (const k of Object.keys(DEFAULT_SETTINGS)) {
+          if (k in data.settings) safePatch[k] = data.settings[k];
+        }
+        this.saveSettings(safePatch);
+        imported.push('偏好设置');
+      }
+      if (data.videoSpeeds && typeof data.videoSpeeds === 'object' && !Array.isArray(data.videoSpeeds)) {
+        const merged = { ...(GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {}) };
+        for (const [k, v] of Object.entries(data.videoSpeeds)) {
+          if (Number.isFinite(Number(v))) merged[k] = SpeedUtils.clamp(v);
+        }
+        GM_setValue(STORAGE_KEYS.VIDEO_SPEEDS, merged);
+        imported.push('视频倍速');
+      }
+      if (data.uploaderSpeeds && typeof data.uploaderSpeeds === 'object' && !Array.isArray(data.uploaderSpeeds)) {
+        const merged = { ...(GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {}) };
+        for (const [k, v] of Object.entries(data.uploaderSpeeds)) {
+          if (Number.isFinite(Number(v))) merged[k] = SpeedUtils.clamp(v);
+        }
+        GM_setValue(STORAGE_KEYS.UPLOADER_SPEEDS, merged);
+        imported.push('UP主倍速');
+      }
+      if (data.bookmarks && typeof data.bookmarks === 'object' && !Array.isArray(data.bookmarks)) {
+        const merged = { ...(GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {}) };
+        for (const [k, list] of Object.entries(data.bookmarks)) {
+          if (Array.isArray(list)) merged[k] = list;
+        }
+        GM_setValue(STORAGE_KEYS.BOOKMARKS, merged);
+        imported.push('时间书签');
+      }
+      if (data.discoveryPrefs && typeof data.discoveryPrefs === 'object' && !Array.isArray(data.discoveryPrefs)) {
+        const d = data.discoveryPrefs;
+        this.saveDiscoveryPrefs({
+          customTopics: Array.isArray(d.customTopics) ? d.customTopics : [],
+          likedCategories: Array.isArray(d.likedCategories) ? d.likedCategories : [],
+          dislikedCategories: Array.isArray(d.dislikedCategories) ? d.dislikedCategories : [],
+          recentTopics: Array.isArray(d.recentTopics) ? d.recentTopics : [],
+        });
+        imported.push('探索偏好');
+      }
+      if (imported.length === 0) {
+        return { ok: false, error: '未识别到可导入的配置字段（注意：此处不支持导入账号 Cookie）' };
+      }
+      return { ok: true, summary: imported.join('、') };
+    },
+
+    getBookmarks(videoKey) {
+      const all = GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {};
+      return Array.isArray(all[videoKey]) ? all[videoKey] : [];
+    },
+
+    saveBookmarks(videoKey, list) {
+      const all = GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {};
+      if (!list || list.length === 0) {
+        delete all[videoKey];
+      } else {
+        all[videoKey] = list.sort((a, b) => a.time - b.time);
+      }
+      GM_setValue(STORAGE_KEYS.BOOKMARKS, all);
+    },
+
+    getUiPos() {
+      return GM_getValue(STORAGE_KEYS.UI_POS, null);
+    },
+
+    saveUiPos(pos) {
+      GM_setValue(STORAGE_KEYS.UI_POS, pos);
+    },
+  };
+
+  // ============================================================================
+  // 5. GM_cookie 读写桥 & 匿名网络请求桥 (兼容 Tampermonkey 5+ & ScriptCat)
+  // ============================================================================
+  const CookieBridge = {
+    isSupported() {
+      return Boolean(
+        (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.list === 'function') ||
+        (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.list === 'function')
+      );
+    },
+
+    list(details) {
+      return new Promise((resolve, reject) => {
+        if (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.list === 'function') {
+          GM.cookie.list(details).then(resolve).catch(reject);
+          return;
+        }
+        if (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.list === 'function') {
+          GM_cookie.list(details, (cookies, err) => {
+            if (err) reject(new Error(String(err)));
+            else resolve(cookies || []);
+          });
+          return;
+        }
+        reject(new Error('当前油猴管理器不支持 GM_cookie API，请使用 Tampermonkey 5.0+ 或 ScriptCat'));
+      });
+    },
+
+    set(details) {
+      return new Promise((resolve, reject) => {
+        if (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.set === 'function') {
+          GM.cookie.set(details).then(resolve).catch(reject);
+          return;
+        }
+        if (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.set === 'function') {
+          GM_cookie.set(details, (err) => {
+            if (err) reject(new Error(String(err)));
+            else resolve();
+          });
+          return;
+        }
+        reject(new Error('当前油猴管理器不支持 GM_cookie API'));
+      });
+    },
+
+    remove(details) {
+      return new Promise((resolve, reject) => {
+        if (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.delete === 'function') {
+          GM.cookie.delete(details).then(resolve).catch(reject);
+          return;
+        }
+        if (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.delete === 'function') {
+          GM_cookie.delete(details, (err) => {
+            if (err) reject(new Error(String(err)));
+            else resolve();
+          });
+          return;
+        }
+        reject(new Error('当前油猴管理器不支持 GM_cookie API'));
+      });
+    },
+
+    async readCurrentAuthCookies() {
+      const cookies = (await this.list({ domain: 'bilibili.com' })).filter((c) => AUTH_COOKIE_NAMES.includes(c.name));
+      const map = {};
+      const meta = {};
+      for (const c of cookies) {
+        // 优先选用 .bilibili.com 根域 Cookie，避免子域残留覆盖
+        const isRootDomain = c.domain === '.bilibili.com' || c.domain === 'bilibili.com';
+        if (!map[c.name] || isRootDomain) {
+          map[c.name] = c.value;
+          meta[c.name] = {
+            domain: c.domain || '.bilibili.com',
+            path: c.path || '/',
+            secure: Boolean(c.secure),
+            httpOnly: Boolean(c.httpOnly),
+            expirationDate: c.expirationDate || Math.floor(Date.now() / 1000) + 180 * 86400,
+          };
+        }
+      }
+      return { cookies: map, meta, snapshot: cookies };
+    },
+
+    async clearAllAuthCookies() {
+      const existing = await this.list({ domain: 'bilibili.com' });
+      const targets = existing.filter((c) => AUTH_COOKIE_NAMES.includes(c.name));
+      for (const c of targets) {
+        const cleanDomain = (c.domain || 'www.bilibili.com').replace(/^\./, '');
+        const url = `https://${cleanDomain}${c.path || '/'}`;
+        try {
+          await this.remove({ url, name: c.name });
+        } catch {
+          try {
+            await this.remove({ name: c.name });
+          } catch {
+            // ignore individual deletion failure
+          }
+        }
+      }
+      // 同步清理非 HttpOnly 残留
+      for (const name of AUTH_COOKIE_NAMES) {
+        if (name === 'SESSDATA') continue;
+        document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=.bilibili.com`;
+      }
+
+      const remaining = await this.list({ domain: 'bilibili.com' });
+      if (remaining.some((c) => AUTH_COOKIE_NAMES.includes(c.name))) {
+        throw new Error('未能清除旧登录凭证，请检查油猴 Cookie 权限');
+      }
+    },
+
+    async restoreAuthCookies(snapshot) {
+      // 回滚时保留同名 Cookie 的主机、路径、有效期，不能只写根域的合并值。
+      const matches = (list) => list.length === snapshot.length && snapshot.every((old) =>
+        list.some((c) => c.name === old.name && c.value === old.value &&
+          c.domain === old.domain && c.path === old.path));
+      if (matches((await this.readCurrentAuthCookies()).snapshot)) return;
+      await this.clearAllAuthCookies();
+      for (const c of snapshot) {
+        const domain = c.domain || '.bilibili.com';
+        const path = c.path || '/';
+        const details = {
+          url: 'https://' + domain.replace(/^\./, '') + path,
+          name: c.name, value: c.value, path, secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly),
+        };
+        const hostOnly = c.hostOnly ?? !domain.startsWith('.');
+        if (!hostOnly) details.domain = domain;
+        if (!c.session && c.expirationDate) details.expirationDate = c.expirationDate;
+        if (c.sameSite) details.sameSite = c.sameSite;
+        // 即使某一项恢复失败，也继续恢复其余凭证，最后统一核对。
+        try { await this.set(details); } catch {}
+      }
+      if (!matches((await this.readCurrentAuthCookies()).snapshot)) {
+        throw new Error('原登录凭证未完整恢复');
+      }
+    },
+
+    async writeAuthCookies(cookieMap, metaMap = {}) {
+      // 先清除同名旧 Cookie，防止主机限定 Cookie 与 .bilibili.com 冲突
+      await this.clearAllAuthCookies();
+      const defaultExp = Math.floor(Date.now() / 1000) + 180 * 86400;
+
+      for (const name of AUTH_COOKIE_NAMES) {
+        const value = cookieMap[name];
+        if (!value) continue;
+        const m = metaMap[name] || {};
+        const exp =
+          m.expirationDate && m.expirationDate > Date.now() / 1000 + 3600
+            ? Math.floor(m.expirationDate)
+            : defaultExp;
+
+        const details = {
+          url: 'https://www.bilibili.com/',
+          name,
+          value: String(value),
+          domain: '.bilibili.com',
+          path: '/',
+          secure: name === 'SESSDATA' ? Boolean(m.secure ?? true) : Boolean(m.secure ?? false),
+          httpOnly: name === 'SESSDATA',
+          expirationDate: exp,
+        };
+        await this.set(details);
+      }
+      const { cookies } = await this.readCurrentAuthCookies();
+      if (AUTH_COOKIE_NAMES.some((name) => cookieMap[name] && cookies[name] !== String(cookieMap[name]))) {
+        throw new Error('登录凭证写入不完整');
+      }
+    },
+  };
+
+  function gmRequest({ url, method = 'GET', anonymous = true, cookie = '', headers = {} }) {
+    return new Promise((resolve, reject) => {
+      const opts = {
+        method,
+        url,
+        anonymous,
+        headers: Object.assign(
+          {
+            Referer: 'https://www.bilibili.com/',
+            Accept: 'application/json, text/plain, */*',
+          },
+          headers
+        ),
+        onload(res) {
+          resolve(res);
+        },
+        onerror(err) {
+          reject(new Error(err?.error || '网络请求失败'));
+        },
+        ontimeout() {
+          reject(new Error('网络请求超时'));
+        },
+        timeout: 15000,
+      };
+      if (cookie) {
+        opts.cookie = cookie;
+      }
+      GM_xmlhttpRequest(opts);
+    });
+  }
+
+  function parseNavResponse(json) {
+    const d = json?.data;
+    if (json?.code === -101 || (json?.code === 0 && d?.isLogin === false)) {
+      return { isLogin: false, status: 'expired' };
+    }
+    if (json?.code !== 0 || !d?.isLogin || !d.mid) {
+      return { isLogin: false, status: 'unknown' };
+    }
+    return {
+      isLogin: true,
+      status: 'valid',
+      uid: String(d.mid),
+      uname: d.uname || `UID_${d.mid}`,
+      face: (d.face || '').replace(/^http:/, 'https:'),
+      level: d.level_info?.current_level ?? 0,
+      vipStatus: Number(d.vipStatus || 0),
+      vipLabel: d.vip?.label?.text || (d.vipStatus ? '大会员' : ''),
+      money: typeof d.money === 'number' ? d.money : null,
+    };
+  }
+
+  async function fetchNavWithCookies(cookieMap) {
+    if (!cookieMap?.SESSDATA) return { isLogin: false, status: 'unknown' };
+    const cookie = CookieParser.buildCookieHeader(cookieMap);
+    // 不同脚本管理器支持的 Cookie 参数不同。两次都明确未登录才判为过期。
+    let expired = true;
+    for (const options of [{ cookie }, { headers: { Cookie: cookie } }]) {
+      const res = await gmRequest({ url: 'https://api.bilibili.com/x/web-interface/nav', ...options });
+      let nav;
+      try {
+        if (res.status && (res.status < 200 || res.status >= 300)) throw new Error('接口异常');
+        nav = parseNavResponse(JSON.parse(res.responseText));
+      } catch {
+        nav = { isLogin: false, status: 'unknown' };
+      }
+      if (nav.isLogin) return nav;
+      if (nav.status !== 'expired') expired = false;
+    }
+    return { isLogin: false, status: expired ? 'expired' : 'unknown' };
+  }
+
+  async function fetchCurrentSessionNav() {
+    try {
+      const resp = await fetch('https://api.bilibili.com/x/web-interface/nav', {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: globalThis.AbortSignal?.timeout?.(15000),
+      });
+      if (resp.ok === false) throw new Error('接口异常');
+      return parseNavResponse(await resp.json());
+    } catch {
+      return { isLogin: false, status: 'unknown' };
+    }
+  }
+
+  function verifiedUid(nav, cookies) {
+    if (!nav.isLogin || !nav.uid) {
+      throw new Error(nav.status === 'expired' ? '登录态已失效，请重新扫码' : '暂时无法核验账号，请稍后重试');
+    }
+    if (cookies.DedeUserID && String(cookies.DedeUserID) !== nav.uid) {
+      throw new Error('账号 UID 与登录凭证不一致，已取消操作');
+    }
+    return nav.uid;
+  }
 
   // ============================================================================
   // 3.7 圆角毛玻璃全站美化包预设与 CSS 引擎 (ThemePack)
@@ -2142,465 +2924,6 @@
   };
 
   // ============================================================================
-  // 4. 存储管理 (GM Storage + 跨标签页监听)
-  // ============================================================================
-  const Store = {
-    getSettings() {
-      const saved = GM_getValue(STORAGE_KEYS.SETTINGS, {});
-      const merged = Object.assign({}, DEFAULT_SETTINGS, saved || {});
-      merged.speedPresets = SpeedUtils.normalizePresets(merged.speedPresets);
-      merged.currentSpeed = SpeedUtils.clamp(merged.currentSpeed);
-      merged.lastCustomSpeed = SpeedUtils.clamp(merged.lastCustomSpeed);
-      merged.sprintSpeed = SpeedUtils.clamp(merged.sprintSpeed);
-      merged.glassDisabledHosts = Array.isArray(merged.glassDisabledHosts)
-        ? [...new Set(merged.glassDisabledHosts.map((h) => String(h || '').trim()).filter(Boolean))]
-        : [];
-      if (!['minimal', 'balanced', 'rich'].includes(merged.glassPerfTier)) {
-        merged.glassPerfTier = DEFAULT_SETTINGS.glassPerfTier;
-      }
-      return merged;
-    },
-
-    saveSettings(patch) {
-      const next = Object.assign(this.getSettings(), patch);
-      next.speedPresets = SpeedUtils.normalizePresets(next.speedPresets);
-      next.glassDisabledHosts = Array.isArray(next.glassDisabledHosts)
-        ? [...new Set(next.glassDisabledHosts.map((h) => String(h || '').trim()).filter(Boolean))]
-        : [];
-      GM_setValue(STORAGE_KEYS.SETTINGS, next);
-      return next;
-    },
-
-    getAccounts() {
-      const list = GM_getValue(STORAGE_KEYS.ACCOUNTS, []);
-      return Array.isArray(list) ? list : [];
-    },
-
-    saveAccounts(accounts) {
-      GM_setValue(STORAGE_KEYS.ACCOUNTS, accounts);
-    },
-
-    getActiveUid() {
-      return String(GM_getValue(STORAGE_KEYS.ACTIVE_UID, '') || '');
-    },
-
-    setActiveUid(uid) {
-      GM_setValue(STORAGE_KEYS.ACTIVE_UID, String(uid || ''));
-    },
-
-    getVideoSpeed(videoKey) {
-      const map = GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {});
-      return map && typeof map[videoKey] === 'number' ? SpeedUtils.clamp(map[videoKey]) : null;
-    },
-
-    setVideoSpeed(videoKey, speed) {
-      const map = GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {};
-      map[videoKey] = SpeedUtils.clamp(speed);
-      // 最多保留最近 300 条单视频倍速记忆
-      const keys = Object.keys(map);
-      if (keys.length > 300) {
-        delete map[keys[0]];
-      }
-      GM_setValue(STORAGE_KEYS.VIDEO_SPEEDS, map);
-    },
-
-    getUploaderSpeed(mid) {
-      if (!mid) return null;
-      const map = GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {});
-      return map && typeof map[String(mid)] === 'number' ? SpeedUtils.clamp(map[String(mid)]) : null;
-    },
-
-    setUploaderSpeed(mid, speed) {
-      if (!mid) return;
-      const key = String(mid);
-      const map = GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {};
-      delete map[key];
-      map[key] = SpeedUtils.clamp(speed);
-      const keys = Object.keys(map);
-      if (keys.length > 300) {
-        delete map[keys[0]];
-      }
-      GM_setValue(STORAGE_KEYS.UPLOADER_SPEEDS, map);
-    },
-
-    getDiscoveryPrefs() {
-      const saved = GM_getValue(STORAGE_KEYS.DISCOVERY_PREFS, null);
-      return {
-        customTopics: Array.isArray(saved?.customTopics) ? saved.customTopics : [],
-        likedCategories: Array.isArray(saved?.likedCategories) ? saved.likedCategories : [],
-        dislikedCategories: Array.isArray(saved?.dislikedCategories) ? saved.dislikedCategories : [],
-        recentTopics: Array.isArray(saved?.recentTopics) ? saved.recentTopics : [],
-      };
-    },
-
-    saveDiscoveryPrefs(prefs) {
-      GM_setValue(STORAGE_KEYS.DISCOVERY_PREFS, prefs);
-    },
-
-    // 导出非敏感配置（绝不包含账号 Cookie / SESSDATA）
-    exportAllConfig() {
-      return {
-        app: APP_NAME,
-        version: '1.4.0',
-        exportedAt: new Date().toISOString(),
-        settings: this.getSettings(),
-        videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
-        uploaderSpeeds: GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {},
-        bookmarks: GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {},
-        discoveryPrefs: this.getDiscoveryPrefs(),
-      };
-    },
-
-    importAllConfig(jsonText) {
-      let data = null;
-      try {
-        data = typeof jsonText === 'string' ? JSON.parse(jsonText) : jsonText;
-      } catch (err) {
-        return { ok: false, error: `JSON 解析失败：${err.message}` };
-      }
-      if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        return { ok: false, error: '配置格式无效，必须为 JSON 对象' };
-      }
-      const imported = [];
-      if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
-        const safePatch = {};
-        for (const k of Object.keys(DEFAULT_SETTINGS)) {
-          if (k in data.settings) safePatch[k] = data.settings[k];
-        }
-        this.saveSettings(safePatch);
-        imported.push('偏好设置');
-      }
-      if (data.videoSpeeds && typeof data.videoSpeeds === 'object' && !Array.isArray(data.videoSpeeds)) {
-        const merged = { ...(GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {}) };
-        for (const [k, v] of Object.entries(data.videoSpeeds)) {
-          if (Number.isFinite(Number(v))) merged[k] = SpeedUtils.clamp(v);
-        }
-        GM_setValue(STORAGE_KEYS.VIDEO_SPEEDS, merged);
-        imported.push('视频倍速');
-      }
-      if (data.uploaderSpeeds && typeof data.uploaderSpeeds === 'object' && !Array.isArray(data.uploaderSpeeds)) {
-        const merged = { ...(GM_getValue(STORAGE_KEYS.UPLOADER_SPEEDS, {}) || {}) };
-        for (const [k, v] of Object.entries(data.uploaderSpeeds)) {
-          if (Number.isFinite(Number(v))) merged[k] = SpeedUtils.clamp(v);
-        }
-        GM_setValue(STORAGE_KEYS.UPLOADER_SPEEDS, merged);
-        imported.push('UP主倍速');
-      }
-      if (data.bookmarks && typeof data.bookmarks === 'object' && !Array.isArray(data.bookmarks)) {
-        const merged = { ...(GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {}) };
-        for (const [k, list] of Object.entries(data.bookmarks)) {
-          if (Array.isArray(list)) merged[k] = list;
-        }
-        GM_setValue(STORAGE_KEYS.BOOKMARKS, merged);
-        imported.push('时间书签');
-      }
-      if (data.discoveryPrefs && typeof data.discoveryPrefs === 'object' && !Array.isArray(data.discoveryPrefs)) {
-        const d = data.discoveryPrefs;
-        this.saveDiscoveryPrefs({
-          customTopics: Array.isArray(d.customTopics) ? d.customTopics : [],
-          likedCategories: Array.isArray(d.likedCategories) ? d.likedCategories : [],
-          dislikedCategories: Array.isArray(d.dislikedCategories) ? d.dislikedCategories : [],
-          recentTopics: Array.isArray(d.recentTopics) ? d.recentTopics : [],
-        });
-        imported.push('探索偏好');
-      }
-      if (imported.length === 0) {
-        return { ok: false, error: '未识别到可导入的配置字段（注意：此处不支持导入账号 Cookie）' };
-      }
-      return { ok: true, summary: imported.join('、') };
-    },
-
-    getBookmarks(videoKey) {
-      const all = GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {};
-      return Array.isArray(all[videoKey]) ? all[videoKey] : [];
-    },
-
-    saveBookmarks(videoKey, list) {
-      const all = GM_getValue(STORAGE_KEYS.BOOKMARKS, {}) || {};
-      if (!list || list.length === 0) {
-        delete all[videoKey];
-      } else {
-        all[videoKey] = list.sort((a, b) => a.time - b.time);
-      }
-      GM_setValue(STORAGE_KEYS.BOOKMARKS, all);
-    },
-
-    getUiPos() {
-      return GM_getValue(STORAGE_KEYS.UI_POS, null);
-    },
-
-    saveUiPos(pos) {
-      GM_setValue(STORAGE_KEYS.UI_POS, pos);
-    },
-  };
-
-  // ============================================================================
-  // 5. GM_cookie 读写桥 & 匿名网络请求桥 (兼容 Tampermonkey 5+ & ScriptCat)
-  // ============================================================================
-  const CookieBridge = {
-    isSupported() {
-      return Boolean(
-        (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.list === 'function') ||
-        (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.list === 'function')
-      );
-    },
-
-    list(details) {
-      return new Promise((resolve, reject) => {
-        if (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.list === 'function') {
-          GM.cookie.list(details).then(resolve).catch(reject);
-          return;
-        }
-        if (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.list === 'function') {
-          GM_cookie.list(details, (cookies, err) => {
-            if (err) reject(new Error(String(err)));
-            else resolve(cookies || []);
-          });
-          return;
-        }
-        reject(new Error('当前油猴管理器不支持 GM_cookie API，请使用 Tampermonkey 5.0+ 或 ScriptCat'));
-      });
-    },
-
-    set(details) {
-      return new Promise((resolve, reject) => {
-        if (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.set === 'function') {
-          GM.cookie.set(details).then(resolve).catch(reject);
-          return;
-        }
-        if (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.set === 'function') {
-          GM_cookie.set(details, (err) => {
-            if (err) reject(new Error(String(err)));
-            else resolve();
-          });
-          return;
-        }
-        reject(new Error('当前油猴管理器不支持 GM_cookie API'));
-      });
-    },
-
-    remove(details) {
-      return new Promise((resolve, reject) => {
-        if (typeof GM !== 'undefined' && GM && GM.cookie && typeof GM.cookie.delete === 'function') {
-          GM.cookie.delete(details).then(resolve).catch(reject);
-          return;
-        }
-        if (typeof GM_cookie !== 'undefined' && GM_cookie && typeof GM_cookie.delete === 'function') {
-          GM_cookie.delete(details, (err) => {
-            if (err) reject(new Error(String(err)));
-            else resolve();
-          });
-          return;
-        }
-        reject(new Error('当前油猴管理器不支持 GM_cookie API'));
-      });
-    },
-
-    async readCurrentAuthCookies() {
-      const cookies = (await this.list({ domain: 'bilibili.com' })).filter((c) => AUTH_COOKIE_NAMES.includes(c.name));
-      const map = {};
-      const meta = {};
-      for (const c of cookies) {
-        // 优先选用 .bilibili.com 根域 Cookie，避免子域残留覆盖
-        const isRootDomain = c.domain === '.bilibili.com' || c.domain === 'bilibili.com';
-        if (!map[c.name] || isRootDomain) {
-          map[c.name] = c.value;
-          meta[c.name] = {
-            domain: c.domain || '.bilibili.com',
-            path: c.path || '/',
-            secure: Boolean(c.secure),
-            httpOnly: Boolean(c.httpOnly),
-            expirationDate: c.expirationDate || Math.floor(Date.now() / 1000) + 180 * 86400,
-          };
-        }
-      }
-      return { cookies: map, meta, snapshot: cookies };
-    },
-
-    async clearAllAuthCookies() {
-      const existing = await this.list({ domain: 'bilibili.com' });
-      const targets = existing.filter((c) => AUTH_COOKIE_NAMES.includes(c.name));
-      for (const c of targets) {
-        const cleanDomain = (c.domain || 'www.bilibili.com').replace(/^\./, '');
-        const url = `https://${cleanDomain}${c.path || '/'}`;
-        try {
-          await this.remove({ url, name: c.name });
-        } catch {
-          try {
-            await this.remove({ name: c.name });
-          } catch {
-            // ignore individual deletion failure
-          }
-        }
-      }
-      // 同步清理非 HttpOnly 残留
-      for (const name of AUTH_COOKIE_NAMES) {
-        if (name === 'SESSDATA') continue;
-        document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=.bilibili.com`;
-      }
-
-      const remaining = await this.list({ domain: 'bilibili.com' });
-      if (remaining.some((c) => AUTH_COOKIE_NAMES.includes(c.name))) {
-        throw new Error('未能清除旧登录凭证，请检查油猴 Cookie 权限');
-      }
-    },
-
-    async restoreAuthCookies(snapshot) {
-      // 回滚时保留同名 Cookie 的主机、路径、有效期，不能只写根域的合并值。
-      const matches = (list) => list.length === snapshot.length && snapshot.every((old) =>
-        list.some((c) => c.name === old.name && c.value === old.value &&
-          c.domain === old.domain && c.path === old.path));
-      if (matches((await this.readCurrentAuthCookies()).snapshot)) return;
-      await this.clearAllAuthCookies();
-      for (const c of snapshot) {
-        const domain = c.domain || '.bilibili.com';
-        const path = c.path || '/';
-        const details = {
-          url: 'https://' + domain.replace(/^\./, '') + path,
-          name: c.name, value: c.value, path, secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly),
-        };
-        const hostOnly = c.hostOnly ?? !domain.startsWith('.');
-        if (!hostOnly) details.domain = domain;
-        if (!c.session && c.expirationDate) details.expirationDate = c.expirationDate;
-        if (c.sameSite) details.sameSite = c.sameSite;
-        // 即使某一项恢复失败，也继续恢复其余凭证，最后统一核对。
-        try { await this.set(details); } catch {}
-      }
-      if (!matches((await this.readCurrentAuthCookies()).snapshot)) {
-        throw new Error('原登录凭证未完整恢复');
-      }
-    },
-
-    async writeAuthCookies(cookieMap, metaMap = {}) {
-      // 先清除同名旧 Cookie，防止主机限定 Cookie 与 .bilibili.com 冲突
-      await this.clearAllAuthCookies();
-      const defaultExp = Math.floor(Date.now() / 1000) + 180 * 86400;
-
-      for (const name of AUTH_COOKIE_NAMES) {
-        const value = cookieMap[name];
-        if (!value) continue;
-        const m = metaMap[name] || {};
-        const exp =
-          m.expirationDate && m.expirationDate > Date.now() / 1000 + 3600
-            ? Math.floor(m.expirationDate)
-            : defaultExp;
-
-        const details = {
-          url: 'https://www.bilibili.com/',
-          name,
-          value: String(value),
-          domain: '.bilibili.com',
-          path: '/',
-          secure: name === 'SESSDATA' ? Boolean(m.secure ?? true) : Boolean(m.secure ?? false),
-          httpOnly: name === 'SESSDATA',
-          expirationDate: exp,
-        };
-        await this.set(details);
-      }
-      const { cookies } = await this.readCurrentAuthCookies();
-      if (AUTH_COOKIE_NAMES.some((name) => cookieMap[name] && cookies[name] !== String(cookieMap[name]))) {
-        throw new Error('登录凭证写入不完整');
-      }
-    },
-  };
-
-  function gmRequest({ url, method = 'GET', anonymous = true, cookie = '', headers = {} }) {
-    return new Promise((resolve, reject) => {
-      const opts = {
-        method,
-        url,
-        anonymous,
-        headers: Object.assign(
-          {
-            Referer: 'https://www.bilibili.com/',
-            Accept: 'application/json, text/plain, */*',
-          },
-          headers
-        ),
-        onload(res) {
-          resolve(res);
-        },
-        onerror(err) {
-          reject(new Error(err?.error || '网络请求失败'));
-        },
-        ontimeout() {
-          reject(new Error('网络请求超时'));
-        },
-        timeout: 15000,
-      };
-      if (cookie) {
-        opts.cookie = cookie;
-      }
-      GM_xmlhttpRequest(opts);
-    });
-  }
-
-  function parseNavResponse(json) {
-    const d = json?.data;
-    if (json?.code === -101 || (json?.code === 0 && d?.isLogin === false)) {
-      return { isLogin: false, status: 'expired' };
-    }
-    if (json?.code !== 0 || !d?.isLogin || !d.mid) {
-      return { isLogin: false, status: 'unknown' };
-    }
-    return {
-      isLogin: true,
-      status: 'valid',
-      uid: String(d.mid),
-      uname: d.uname || `UID_${d.mid}`,
-      face: (d.face || '').replace(/^http:/, 'https:'),
-      level: d.level_info?.current_level ?? 0,
-      vipStatus: Number(d.vipStatus || 0),
-      vipLabel: d.vip?.label?.text || (d.vipStatus ? '大会员' : ''),
-      money: typeof d.money === 'number' ? d.money : null,
-    };
-  }
-
-  async function fetchNavWithCookies(cookieMap) {
-    if (!cookieMap?.SESSDATA) return { isLogin: false, status: 'unknown' };
-    const cookie = CookieParser.buildCookieHeader(cookieMap);
-    // 不同脚本管理器支持的 Cookie 参数不同。两次都明确未登录才判为过期。
-    let expired = true;
-    for (const options of [{ cookie }, { headers: { Cookie: cookie } }]) {
-      const res = await gmRequest({ url: 'https://api.bilibili.com/x/web-interface/nav', ...options });
-      let nav;
-      try {
-        if (res.status && (res.status < 200 || res.status >= 300)) throw new Error('接口异常');
-        nav = parseNavResponse(JSON.parse(res.responseText));
-      } catch {
-        nav = { isLogin: false, status: 'unknown' };
-      }
-      if (nav.isLogin) return nav;
-      if (nav.status !== 'expired') expired = false;
-    }
-    return { isLogin: false, status: expired ? 'expired' : 'unknown' };
-  }
-
-  async function fetchCurrentSessionNav() {
-    try {
-      const resp = await fetch('https://api.bilibili.com/x/web-interface/nav', {
-        credentials: 'include',
-        cache: 'no-store',
-        signal: globalThis.AbortSignal?.timeout?.(15000),
-      });
-      if (resp.ok === false) throw new Error('接口异常');
-      return parseNavResponse(await resp.json());
-    } catch {
-      return { isLogin: false, status: 'unknown' };
-    }
-  }
-
-  function verifiedUid(nav, cookies) {
-    if (!nav.isLogin || !nav.uid) {
-      throw new Error(nav.status === 'expired' ? '登录态已失效，请重新扫码' : '暂时无法核验账号，请稍后重试');
-    }
-    if (cookies.DedeUserID && String(cookies.DedeUserID) !== nav.uid) {
-      throw new Error('账号 UID 与登录凭证不一致，已取消操作');
-    }
-    return nav.uid;
-  }
-
-  // ============================================================================
   // 6. 多账号管理核心引擎 (无感秒切 + 扫码添加永不互踢 + 防误退保护)
   // ============================================================================
   const AccountManager = {
@@ -3139,132 +3462,14 @@
   };
 
   // ============================================================================
-  // 7. 播放器全能增强引擎 (自定义倍速 + A-B复读 + 截图 + 变换滤镜 + 300%音量 + 书签)
+  // 7.1 听视频模式混入模块 (ListenMixin · 独立音轨 / 睡眠定时 / 媒体键)
   // ============================================================================
-  const PlayerEngine = {
-    activeSpeed: 1.0,
-    lastCustomSpeed: 2.0,
-    isSprinting: false,
-    sprintRate: 1.0,
-    sprintTimer: null,
-    sprintKeyDown: '',
-    nativeMenuBinding: null,
-    suppressRateEventUntil: 0,
-
-    // A-B 复读状态
-    abLoop: {
-      a: null,
-      b: null,
-      enabled: false,
-    },
-
-    // 画面变换与滤镜状态
-    visual: {
-      mirror: false,
-      rotate: 0, // 0, 90, 180, 270
-      brightness: 100,
-      contrast: 100,
-      saturate: 100,
-      warm: 0, // 0 ~ 50 护眼暖色
-    },
-
-    // 音量增强器状态
-    audioGain: {
-      level: 100, // 100 ~ 300 (%)
-      ctx: null,
-      sourceMap: new WeakMap(),
-      gainMap: new WeakMap(),
-    },
-
-    boundMedia: null,
-    lastUrl: '',
-    autoScreenDoneForUrl: '',
-    autoQualityDoneForUrl: '',
+  const ListenMixin = {
     listenAutoContinue: false,
     listenSleepTimer: null,
     listenSleepEndAt: 0,
-    onSpeedChange: null,
-    onVideoContextChange: null,
-
-    init() {
-      this.lastUrl = window.location.href;
-      const settings = Store.getSettings();
-      this.activeSpeed = SpeedUtils.clamp(settings.currentSpeed);
-      this.lastCustomSpeed = SpeedUtils.clamp(settings.lastCustomSpeed || 2.0);
-      if (this.lastCustomSpeed === 1.0) this.lastCustomSpeed = 2.0;
-
-      this.hookHistoryNavigation();
-      this.installHotkeys();
-      this.installWheelVolume();
-      this.startObserver();
-      this.tryRestoreResumeState();
-    },
-
-    getMediaElement() {
-      return (
-        document.querySelector('#bilibili-player bwp-video') ||
-        document.querySelector('#bilibili-player video') ||
-        document.querySelector('.bpx-player-video-wrap bwp-video') ||
-        document.querySelector('.bpx-player-video-wrap video') ||
-        document.querySelector('bwp-video') ||
-        document.querySelector('video')
-      );
-    },
-
-    getPlayerContainer() {
-      return (
-        document.querySelector('.bpx-player-container') ||
-        document.querySelector('#bilibili-player')
-      );
-    },
-
-    isVideoPage() {
-      const p = window.location.pathname;
-      return (
-        p.startsWith('/video/') ||
-        p.startsWith('/bangumi/play/') ||
-        p.startsWith('/list/') ||
-        p.startsWith('/cheese/play/') ||
-        p.startsWith('/medialist/play/') ||
-        Boolean(this.getMediaElement())
-      );
-    },
-
-    getUploaderInfo() {
-      try {
-        const st = window.__INITIAL_STATE__;
-        const mid = st?.videoData?.owner?.mid || st?.upData?.mid || '';
-        const name = st?.videoData?.owner?.name || st?.upData?.name || '';
-        if (mid) return { mid: String(mid), name: String(name || '') };
-        const link = document.querySelector('.up-info-container .up-name, .up-name[href*="space.bilibili.com/"]');
-        const href = link?.getAttribute('href') || '';
-        const m = href.match(/space\.bilibili\.com\/(\d+)/);
-        if (m) return { mid: m[1], name: (link?.textContent || '').trim() };
-      } catch {
-        // ignore
-      }
-      return { mid: '', name: '' };
-    },
-
-    getTargetInitialSpeed() {
-      const settings = Store.getSettings();
-      if (settings.speedRememberMode === 'per_video') {
-        const key = UrlCleaner.getVideoKey();
-        const saved = Store.getVideoSpeed(key);
-        return saved !== null ? saved : 1.0;
-      }
-      if (settings.speedRememberMode === 'per_uploader') {
-        const { mid } = this.getUploaderInfo();
-        const saved = Store.getUploaderSpeed(mid);
-        return saved !== null ? saved : SpeedUtils.clamp(settings.currentSpeed);
-      }
-      if (settings.speedRememberMode === 'global') {
-        return SpeedUtils.clamp(settings.currentSpeed);
-      }
-      return SpeedUtils.clamp(this.activeSpeed);
-    },
-
     listenSession: null,
+    listenLayout: null,
 
     attachListenButton(media) {
       const player = media?.closest?.('.bpx-player-container, #bilibili-player');
@@ -3531,6 +3736,133 @@
         retry();
       } catch { fail(); }
     },
+  };
+
+  // ============================================================================
+  // 7. 播放器全能增强引擎 (自定义倍速 + A-B复读 + 截图 + 变换滤镜 + 300%音量 + 书签)
+  // ============================================================================
+  const PlayerEngine = {
+    activeSpeed: 1.0,
+    lastCustomSpeed: 2.0,
+    isSprinting: false,
+    sprintRate: 1.0,
+    sprintTimer: null,
+    sprintKeyDown: '',
+    nativeMenuBinding: null,
+    suppressRateEventUntil: 0,
+
+    // A-B 复读状态
+    abLoop: {
+      a: null,
+      b: null,
+      enabled: false,
+    },
+
+    // 画面变换与滤镜状态
+    visual: {
+      mirror: false,
+      rotate: 0, // 0, 90, 180, 270
+      brightness: 100,
+      contrast: 100,
+      saturate: 100,
+      warm: 0, // 0 ~ 50 护眼暖色
+    },
+
+    // 音量增强器状态
+    audioGain: {
+      level: 100, // 100 ~ 300 (%)
+      ctx: null,
+      sourceMap: new WeakMap(),
+      gainMap: new WeakMap(),
+    },
+
+    boundMedia: null,
+    lastUrl: '',
+    autoScreenDoneForUrl: '',
+    autoQualityDoneForUrl: '',
+    ...ListenMixin,
+    onSpeedChange: null,
+    onVideoContextChange: null,
+
+    init() {
+      this.lastUrl = window.location.href;
+      const settings = Store.getSettings();
+      this.activeSpeed = SpeedUtils.clamp(settings.currentSpeed);
+      this.lastCustomSpeed = SpeedUtils.clamp(settings.lastCustomSpeed || 2.0);
+      if (this.lastCustomSpeed === 1.0) this.lastCustomSpeed = 2.0;
+
+      this.hookHistoryNavigation();
+      this.installHotkeys();
+      this.installWheelVolume();
+      this.startObserver();
+      this.tryRestoreResumeState();
+    },
+
+    getMediaElement() {
+      return (
+        document.querySelector('#bilibili-player bwp-video') ||
+        document.querySelector('#bilibili-player video') ||
+        document.querySelector('.bpx-player-video-wrap bwp-video') ||
+        document.querySelector('.bpx-player-video-wrap video') ||
+        document.querySelector('bwp-video') ||
+        document.querySelector('video')
+      );
+    },
+
+    getPlayerContainer() {
+      return (
+        document.querySelector('.bpx-player-container') ||
+        document.querySelector('#bilibili-player')
+      );
+    },
+
+    isVideoPage() {
+      const p = window.location.pathname;
+      return (
+        p.startsWith('/video/') ||
+        p.startsWith('/bangumi/play/') ||
+        p.startsWith('/list/') ||
+        p.startsWith('/cheese/play/') ||
+        p.startsWith('/medialist/play/') ||
+        Boolean(this.getMediaElement())
+      );
+    },
+
+    getUploaderInfo() {
+      try {
+        const st = window.__INITIAL_STATE__;
+        const mid = st?.videoData?.owner?.mid || st?.upData?.mid || '';
+        const name = st?.videoData?.owner?.name || st?.upData?.name || '';
+        if (mid) return { mid: String(mid), name: String(name || '') };
+        const link = document.querySelector('.up-info-container .up-name, .up-name[href*="space.bilibili.com/"]');
+        const href = link?.getAttribute('href') || '';
+        const m = href.match(/space\.bilibili\.com\/(\d+)/);
+        if (m) return { mid: m[1], name: (link?.textContent || '').trim() };
+      } catch {
+        // ignore
+      }
+      return { mid: '', name: '' };
+    },
+
+    getTargetInitialSpeed() {
+      const settings = Store.getSettings();
+      if (settings.speedRememberMode === 'per_video') {
+        const key = UrlCleaner.getVideoKey();
+        const saved = Store.getVideoSpeed(key);
+        return saved !== null ? saved : 1.0;
+      }
+      if (settings.speedRememberMode === 'per_uploader') {
+        const { mid } = this.getUploaderInfo();
+        const saved = Store.getUploaderSpeed(mid);
+        return saved !== null ? saved : SpeedUtils.clamp(settings.currentSpeed);
+      }
+      if (settings.speedRememberMode === 'global') {
+        return SpeedUtils.clamp(settings.currentSpeed);
+      }
+      return SpeedUtils.clamp(this.activeSpeed);
+    },
+
+    listenSession: null,
 
     tickAttach() {
       if (window.location.href !== this.lastUrl) {
@@ -4288,6 +4620,9 @@
         if (PageEnhancer.autoCloseLoginModal) {
           PageEnhancer.dismissLoginModal();
         }
+        if (Store.getSettings().filterKeywords?.length > 0 && PageEnhancer.isFilterablePage()) {
+          PageEnhancer.applyKeywordFilter(document);
+        }
       };
       const queue = () => {
         if (!pending) {
@@ -4331,32 +4666,71 @@
       this.showOsd(`⚡ 恢复 ${SpeedUtils.format(this.activeSpeed)}`);
     },
 
+    // 画中画 (PiP) 增强切换
+    async togglePictureInPicture() {
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+          this.showOsd('🖼️ 已退出画中画');
+          return { active: false };
+        }
+        const media = this.getMediaElement();
+        if (!media) {
+          UIManager.toast('当前页面未检测到视频', 'warn');
+          return { active: false, reason: 'no_media' };
+        }
+        if (typeof HTMLVideoElement !== 'undefined' && !(media instanceof HTMLVideoElement)) {
+          UIManager.toast('当前播放器为 WASM 模式 (bwp-video)，请在播放设置中切换 AVC/HEVC 编码以开启画中画', 'warn');
+          return { active: false, reason: 'wasm' };
+        }
+        if (document.pictureInPictureEnabled === false || typeof media.requestPictureInPicture !== 'function') {
+          UIManager.toast('当前浏览器不支持画中画模式', 'warn');
+          return { active: false, reason: 'unsupported' };
+        }
+        media.disablePictureInPicture = false;
+        await media.requestPictureInPicture();
+        this.applyRateToMedia(media, this.activeSpeed);
+        this.showOsd('🖼️ 已进入画中画');
+        return { active: true };
+      } catch (err) {
+        UIManager.toast(`画中画切换失败：${err?.message || err}`, 'warn');
+        return { active: false, reason: 'error' };
+      }
+    },
+
     installHotkeys() {
       document.addEventListener(
         'keydown',
         (e) => {
           if (isEditableTarget(e.target)) return;
           const settings = Store.getSettings();
+          const hk = settings.hotkeys || DEFAULT_HOTKEYS;
 
-          // 全局快捷键：Alt + B 打开/关闭面板；Alt + Q 直接切到多账号页；Alt + 1~9 秒切账号
+          // 全局快捷键（支持自定义）
+          if (HotkeyUtils.matches(e, hk.toggleDrawer)) {
+            e.preventDefault();
+            UIManager.toggleDrawer();
+            return;
+          }
+          if (HotkeyUtils.matches(e, hk.openAccounts)) {
+            e.preventDefault();
+            UIManager.openDrawerTab('accounts');
+            return;
+          }
+          if (HotkeyUtils.matches(e, hk.openDownload)) {
+            e.preventDefault();
+            UIManager.openDrawerTab('download');
+            return;
+          }
+          if (HotkeyUtils.matches(e, hk.togglePip)) {
+            e.preventDefault();
+            this.togglePictureInPicture();
+            return;
+          }
+
+          // 保留 Alt + 1~9 快速秒切账号
           if (e.altKey && !e.ctrlKey && !e.metaKey) {
-            const code = e.code;
-            if (code === 'KeyB') {
-              e.preventDefault();
-              UIManager.toggleDrawer();
-              return;
-            }
-            if (code === 'KeyQ') {
-              e.preventDefault();
-              UIManager.openDrawerTab('accounts');
-              return;
-            }
-            if (code === 'KeyD') {
-              e.preventDefault();
-              UIManager.openDrawerTab('download');
-              return;
-            }
-            const digitMatch = code.match(/^Digit([1-9])$/);
+            const digitMatch = e.code?.match(/^Digit([1-9])$/);
             if (digitMatch) {
               const idx = Number(digitMatch[1]) - 1;
               const accounts = Store.getAccounts();
@@ -4368,14 +4742,13 @@
             }
           }
 
-          if (e.ctrlKey || e.metaKey || e.altKey) return;
           if (!settings.enableSpeedHotkeys) return;
 
           const media = this.getMediaElement();
           if (!media) return;
 
           // 长按冲刺倍速（默认 Backquote ` 键，或可选 ArrowRight）
-          if (e.code === settings.sprintKey) {
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && e.code === settings.sprintKey) {
             if (e.repeat) {
               if (this.isSprinting) {
                 e.preventDefault();
@@ -4402,18 +4775,18 @@
             return;
           }
 
-          // 加速 / 减速 / 1.0x 切换 / 截图
-          if (!e.shiftKey && (e.code === 'KeyC' || e.code === 'BracketRight')) {
+          const isPlain = !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+          // 加速 / 减速 / 1.0x 切换 / 截图（兼容自定义 + 默认 [ / ] 副键）
+          if (HotkeyUtils.matches(e, hk.speedUp) || (isPlain && e.code === 'BracketRight' && hk.speedUp === 'KeyC')) {
             e.preventDefault();
             this.stepSpeed(Number(settings.speedStep) || 0.25);
-          } else if (!e.shiftKey && (e.code === 'KeyX' || e.code === 'BracketLeft')) {
+          } else if (HotkeyUtils.matches(e, hk.speedDown) || (isPlain && e.code === 'BracketLeft' && hk.speedDown === 'KeyX')) {
             e.preventDefault();
             this.stepSpeed(-(Number(settings.speedStep) || 0.25));
-          } else if (!e.shiftKey && e.code === 'KeyZ') {
+          } else if (HotkeyUtils.matches(e, hk.speedToggle)) {
             e.preventDefault();
             this.toggleNormalAndCustomSpeed();
-          } else if (e.code === 'KeyS' && e.shiftKey) {
-            // Shift+S 一键高清截图下载，避免与系统单键冲突
+          } else if (HotkeyUtils.matches(e, hk.screenshot)) {
             e.preventDefault();
             this.takeScreenshot({ copyToClipboard: false });
           }
@@ -4486,6 +4859,9 @@
     selectedAudioIdx: 0,
 
     LARGE_FILE_WARN_BYTES: 300 * 1024 * 1024,
+    CHUNK_THRESHOLD_BYTES: 24 * 1024 * 1024,
+    CHUNK_SIZE_BYTES: 8 * 1024 * 1024,
+    MAX_CHUNK_RETRIES: 3,
 
     // 下载任务进度状态
     task: {
@@ -4896,9 +5272,134 @@
       });
     },
 
-    async downloadBinaryWithFallback(urls, onProgress, signal = null) {
+    parseContentRangeTotal(headersStr) {
+      if (!headersStr || typeof headersStr !== 'string') return 0;
+      const m = headersStr.match(/content-range:\s*bytes\s+\d+-\d+\/(\d+)/i);
+      return m ? Number(m[1]) || 0 : 0;
+    },
+
+    requestRangeSlice(url, start, end, onProgress, signal = null) {
+      return new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(new Error('__ABORTED__'));
+        let reqHandle = null;
+        const onAbort = () => {
+          try { reqHandle?.abort?.(); } catch {}
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        reqHandle = GM_xmlhttpRequest({
+          method: 'GET',
+          url,
+          responseType: 'arraybuffer',
+          headers: {
+            Referer: window.location.href || 'https://www.bilibili.com/',
+            Origin: 'https://www.bilibili.com',
+            Range: `bytes=${start}-${end}`,
+          },
+          onprogress(e) {
+            onProgress?.(e.loaded || 0);
+          },
+          onload(res) {
+            signal?.removeEventListener('abort', onAbort);
+            if (signal?.aborted) return reject(new Error('__ABORTED__'));
+            resolve({
+              status: res.status,
+              response: res.response,
+              responseHeaders: res.responseHeaders || '',
+            });
+          },
+          onerror() {
+            signal?.removeEventListener('abort', onAbort);
+            reject(new Error('CDN 分块连接失败'));
+          },
+          onabort() {
+            signal?.removeEventListener('abort', onAbort);
+            reject(new Error('__ABORTED__'));
+          },
+        });
+        this.task.abortFn = onAbort;
+      });
+    },
+
+    async downloadChunkedSingle(url, onProgress, signal = null, { chunkSize = this.CHUNK_SIZE_BYTES, maxRetries = this.MAX_CHUNK_RETRIES } = {}) {
+      if (signal?.aborted) throw new Error('__ABORTED__');
+      const startTs = Date.now();
+      const probe = await this.requestRangeSlice(url, 0, 0, null, signal);
+      const total = this.parseContentRangeTotal(probe.responseHeaders);
+
+      // 服务器不支持 206 分块或体积小于单块阈值时，无缝回退为整文件下载
+      if (probe.status !== 206 || !probe.response || probe.response.byteLength < 1 || total <= chunkSize) {
+        if (probe.status === 200 && probe.response && probe.response.byteLength > 0 && (total === 0 || probe.response.byteLength === total)) {
+          return probe.response;
+        }
+        return this.downloadBinarySingle(url, onProgress, signal);
+      }
+
+      const out = new Uint8Array(total);
+      out[0] = new Uint8Array(probe.response)[0];
+      let offset = 1;
+
+      while (offset < total) {
+        if (signal?.aborted) throw new Error('__ABORTED__');
+        const end = Math.min(total - 1, offset + chunkSize - 1);
+        const expectedLen = end - offset + 1;
+        let fetched = null;
+        let lastErr = new Error('分块下载失败');
+
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+          if (signal?.aborted) throw new Error('__ABORTED__');
+          try {
+            const res = await this.requestRangeSlice(
+              url,
+              offset,
+              end,
+              (loaded) => {
+                const elapsed = Math.max(0.2, (Date.now() - startTs) / 1000);
+                const curLoaded = Math.min(total, offset + loaded);
+                onProgress?.(curLoaded, total, curLoaded / elapsed);
+              },
+              signal
+            );
+            if (res.status === 200 && res.response && res.response.byteLength === total) {
+              return res.response;
+            }
+            if (res.status !== 206 || !res.response || res.response.byteLength !== expectedLen) {
+              throw new Error(`分块返回异常状态 ${res.status}`);
+            }
+            fetched = res.response;
+            break;
+          } catch (err) {
+            if (err.message === '__ABORTED__' || signal?.aborted) throw new Error('__ABORTED__');
+            lastErr = err;
+            if (attempt < maxRetries - 1) {
+              await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+            }
+          }
+        }
+
+        if (!fetched) throw lastErr;
+        out.set(new Uint8Array(fetched), offset);
+        offset = end + 1;
+        const elapsed = Math.max(0.2, (Date.now() - startTs) / 1000);
+        onProgress?.(offset, total, offset / elapsed);
+      }
+
+      return out.buffer;
+    },
+
+    async downloadBinaryWithFallback(urls, onProgress, signal = null, { estimatedBytes = 0, forceChunked = false } = {}) {
       let lastErr = new Error('无可用下载地址');
+      const useChunked = forceChunked || (Store.getSettings().chunkedDownload !== false && estimatedBytes >= this.CHUNK_THRESHOLD_BYTES);
       for (const u of urls) {
+        if (useChunked) {
+          if (signal?.aborted) throw new Error('__ABORTED__');
+          try {
+            return await this.downloadChunkedSingle(u, onProgress, signal);
+          } catch (err) {
+            if (err.message === '__ABORTED__' || signal?.aborted) throw new Error('__ABORTED__');
+            lastErr = err;
+            continue;
+          }
+        }
         // 每个 CDN 地址失败后自动重试 1 次（短暂退避），提升大文件稳定性
         for (let attempt = 0; attempt < 2; attempt++) {
           if (signal?.aborted) throw new Error('__ABORTED__');
@@ -4914,6 +5415,40 @@
         }
       }
       throw lastErr;
+    },
+
+    async acquireSaveHandle(filename, mime) {
+      if (!Store.getSettings().preferStreamSave) return null;
+      const picker = (typeof window !== 'undefined' && window.showSaveFilePicker) || globalThis.showSaveFilePicker;
+      if (typeof picker !== 'function') return null;
+      const ext = filename.includes('.') ? filename.slice(filename.lastIndexOf('.')) : '.mp4';
+      try {
+        return await picker({
+          suggestedName: filename,
+          types: [{ description: 'Media File', accept: { [mime]: [ext] } }],
+        });
+      } catch (err) {
+        if (err?.name === 'AbortError') throw new Error('__ABORTED__');
+        return null;
+      }
+    },
+
+    async saveChunksToDisk(chunks, filename, mime, fileHandle = null) {
+      if (fileHandle && typeof fileHandle.createWritable === 'function') {
+        const writable = await fileHandle.createWritable();
+        try {
+          for (const chunk of chunks) {
+            await writable.write(chunk);
+          }
+          await writable.close();
+        } catch (err) {
+          try { await writable.abort?.(); } catch {}
+          throw err;
+        }
+        return 'stream';
+      }
+      this.saveBlob(new Blob(chunks, { type: mime }), filename);
+      return 'blob';
     },
 
     saveBlob(blob, filename) {
@@ -4973,6 +5508,14 @@
         return UIManager.toast('缺少视频轨或音频轨，无法合并', 'warn');
       }
 
+      const filename = `${this.buildBaseFilename(data.meta, video.qnName)}.mp4`;
+      let fileHandle = null;
+      try {
+        fileHandle = await this.acquireSaveHandle(filename, 'video/mp4');
+      } catch (err) {
+        if (err.message === '__ABORTED__') return UIManager.toast('已取消保存', 'info');
+      }
+
       await this.runTask(async (signal) => {
         this.task.stage = `1/3 下载视频轨 (${video.qnName})...`;
         this.emitChange();
@@ -4981,7 +5524,7 @@
           this.task.percent = pct;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        }, signal);
+        }, signal, { estimatedBytes: video.estimatedBytes || 0 });
 
         this.task.stage = `2/3 下载音频轨 (${audio.label})...`;
         this.task.percent = 72;
@@ -4991,14 +5534,18 @@
           this.task.percent = pct;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        }, signal);
+        }, signal, { estimatedBytes: audio.estimatedBytes || 0 });
 
-        this.task.stage = '3/3 本地零拷贝无损合并 MP4 中...';
+        const useWorker = Store.getSettings().useWorkerMux !== false;
+        this.task.stage = useWorker ? '3/3 后台线程无损合并 MP4 中...' : '3/3 本地零拷贝无损合并 MP4 中...';
         this.task.percent = 91;
         this.task.detail = '可随时点击取消 · 零上传零重编码';
         this.emitChange();
 
-        const { chunks, totalBytes } = await Fmp4Muxer.muxAsync(videoBuf, audioBuf, {
+        const muxFn = useWorker && typeof Fmp4Muxer.muxInWorker === 'function'
+          ? Fmp4Muxer.muxInWorker
+          : Fmp4Muxer.muxAsync;
+        const { chunks, totalBytes, usedWorker } = await muxFn(videoBuf, audioBuf, {
           signal,
           onProgress: (p) => {
             this.task.percent = 91 + Math.round((p / 100) * 8);
@@ -5007,16 +5554,15 @@
         });
         if (signal.aborted) throw new Error('__ABORTED__');
 
-        // 直接用分片视图数组构造 Blob，避免整文件连续内存二次拷贝
-        const blob = new Blob(chunks, { type: 'video/mp4' });
+        // 优先流式直写磁盘；否则用分片视图数组构造 Blob 避免二次拷贝
+        const saveMode = await this.saveChunksToDisk(chunks, filename, 'video/mp4', fileHandle);
         videoBuf = null;
         audioBuf = null;
 
-        const filename = `${this.buildBaseFilename(data.meta, video.qnName)}.mp4`;
-        this.saveBlob(blob, filename);
         this.task.percent = 100;
         this.emitChange();
-        UIManager.toast(`✅ 完整视频已保存：${filename} (${this.formatBytes(totalBytes)})`, 'success');
+        const tag = `${usedWorker ? 'Worker' : '本地'}${saveMode === 'stream' ? '+直写磁盘' : ''}`;
+        UIManager.toast(`✅ 完整视频已保存 (${tag})：${filename} (${this.formatBytes(totalBytes)})`, 'success');
       });
     },
 
@@ -5025,6 +5571,16 @@
       const audio = data?.audios?.[this.selectedAudioIdx];
       if (!audio) return UIManager.toast('未找到音频轨', 'warn');
 
+      const ext = audio.ext || 'm4a';
+      const mime = ext === 'flac' ? 'audio/flac' : 'audio/mp4';
+      const filename = `${this.buildBaseFilename(data.meta, '音频')}.${ext}`;
+      let fileHandle = null;
+      try {
+        fileHandle = await this.acquireSaveHandle(filename, mime);
+      } catch (err) {
+        if (err.message === '__ABORTED__') return UIManager.toast('已取消保存', 'info');
+      }
+
       await this.runTask(async (signal) => {
         this.task.stage = `正在下载纯音频 (${audio.label})...`;
         this.emitChange();
@@ -5032,11 +5588,8 @@
           this.task.percent = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        }, signal);
-        const ext = audio.ext || 'm4a';
-        const mime = ext === 'flac' ? 'audio/flac' : 'audio/mp4';
-        const filename = `${this.buildBaseFilename(data.meta, '音频')}.${ext}`;
-        this.saveBlob(new Blob([buf], { type: mime }), filename);
+        }, signal, { estimatedBytes: audio.estimatedBytes || 0 });
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, mime, fileHandle);
         UIManager.toast(`🎵 纯音频已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -5046,6 +5599,14 @@
       const video = data?.videos?.[this.selectedVideoIdx];
       if (!video) return UIManager.toast('未找到视频轨', 'warn');
 
+      const filename = `${this.buildBaseFilename(data.meta, `${video.qnName}_无声`)}.mp4`;
+      let fileHandle = null;
+      try {
+        fileHandle = await this.acquireSaveHandle(filename, 'video/mp4');
+      } catch (err) {
+        if (err.message === '__ABORTED__') return UIManager.toast('已取消保存', 'info');
+      }
+
       await this.runTask(async (signal) => {
         this.task.stage = `正在下载纯视频轨 (${video.qnName})...`;
         this.emitChange();
@@ -5053,9 +5614,8 @@
           this.task.percent = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        }, signal);
-        const filename = `${this.buildBaseFilename(data.meta, `${video.qnName}_无声`)}.mp4`;
-        this.saveBlob(new Blob([buf], { type: 'video/mp4' }), filename);
+        }, signal, { estimatedBytes: video.estimatedBytes || 0 });
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle);
         UIManager.toast(`🎞️ 纯视频轨已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -5065,6 +5625,14 @@
       const mp4 = data?.directMp4;
       if (!mp4) return UIManager.toast('当前视频无直连 MP4 流，请使用上方「合并完整视频」', 'warn');
 
+      const filename = `${this.buildBaseFilename(data.meta, '直连MP4')}.mp4`;
+      let fileHandle = null;
+      try {
+        fileHandle = await this.acquireSaveHandle(filename, 'video/mp4');
+      } catch (err) {
+        if (err.message === '__ABORTED__') return UIManager.toast('已取消保存', 'info');
+      }
+
       await this.runTask(async (signal) => {
         this.task.stage = `正在极速下载官方直连 MP4...`;
         this.emitChange();
@@ -5072,9 +5640,8 @@
           this.task.percent = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 50;
           this.task.detail = `${this.formatBytes(loaded)}${total ? ` / ${this.formatBytes(total)}` : ''} · ${this.formatBytes(speed)}/s`;
           this.emitChange();
-        }, signal);
-        const filename = `${this.buildBaseFilename(data.meta, '直连MP4')}.mp4`;
-        this.saveBlob(new Blob([buf], { type: 'video/mp4' }), filename);
+        }, signal, { estimatedBytes: mp4.size || 0 });
+        await this.saveChunksToDisk([new Uint8Array(buf)], filename, 'video/mp4', fileHandle);
         UIManager.toast(`⚡ 官方 MP4 已保存：${filename} (${this.formatBytes(buf.byteLength)})`, 'success');
       });
     },
@@ -5297,12 +5864,112 @@
         `);
       }
 
+      rules.push('[data-bp-kw-hidden="1"] { display: none !important; }');
+
       if (!this.styleEl) {
         this.styleEl = document.createElement('style');
         this.styleEl.id = 'bilipulse-enhance-style';
         (document.head || document.documentElement).appendChild(this.styleEl);
       }
       this.styleEl.textContent = rules.join('\n');
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        this.applyKeywordFilter(document);
+      }
+    },
+
+    normalizeKeywords(list) {
+      if (!Array.isArray(list)) return [];
+      const seen = new Set();
+      const out = [];
+      for (const raw of list) {
+        const kw = String(raw || '').trim().slice(0, 120);
+        if (!kw) continue;
+        const key = kw.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(kw);
+      }
+      return out;
+    },
+
+    matchFilterKeyword(text, keywords, author = '') {
+      const list = this.normalizeKeywords(keywords);
+      if (!list.length) return null;
+      const fullText = String(text || '');
+      const fullLower = fullText.toLowerCase();
+      const authorLower = String(author || '').toLowerCase();
+
+      for (const rule of list) {
+        // 支持 up:作者名 语法精确屏蔽 UP 主
+        if (/^up[:：]/i.test(rule)) {
+          const target = rule.slice(3).trim().toLowerCase();
+          if (!target) continue;
+          if (authorLower ? authorLower.includes(target) : fullLower.includes(target)) {
+            return rule;
+          }
+          continue;
+        }
+        // 支持 /正则/flags 语法，异常正则自动回退到普通文本匹配
+        const rxMatch = rule.match(/^\/(.+)\/([a-z]*)$/i);
+        if (rxMatch) {
+          const flags = rxMatch[2].replace(/g/gi, '') || 'i';
+          try {
+            const rx = new RegExp(rxMatch[1], flags);
+            if (rx.test(fullText)) return rule;
+          } catch {
+            if (fullLower.includes(rule.toLowerCase())) return rule;
+          }
+          continue;
+        }
+        if (fullLower.includes(rule.toLowerCase())) return rule;
+      }
+      return null;
+    },
+
+    isFilterablePage() {
+      try {
+        const host = location.hostname || '';
+        const path = location.pathname || '/';
+        if (host === 'search.bilibili.com') return true;
+        if (host === 'www.bilibili.com' || host === 'bilibili.com') {
+          return path === '/' || path === '/index.html' || path.startsWith('/v/popular') || path.startsWith('/v/');
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    },
+
+    applyKeywordFilter(root = document, { force = false } = {}) {
+      if (!root || typeof root.querySelectorAll !== 'function') return { hidden: 0 };
+      const s = Store.getSettings();
+      const keywords = this.normalizeKeywords(s.filterKeywords);
+      const cardSelector = '.bili-video-card, .feed-card, .bili-feed-card, .video-list-item';
+
+      if (keywords.length === 0 || (!force && !this.isFilterablePage())) {
+        root.querySelectorAll('[data-bp-kw-hidden="1"]').forEach((el) => {
+          el.removeAttribute('data-bp-kw-hidden');
+        });
+        return { hidden: 0 };
+      }
+
+      const nodes = Array.from(root.querySelectorAll(cardSelector));
+      if (typeof root.matches === 'function' && root.matches(cardSelector)) {
+        nodes.unshift(root);
+      }
+      let hidden = 0;
+      for (const card of nodes) {
+        const authorEl = card.querySelector?.('.bili-video-card__info--author, .up-name, .author');
+        const author = authorEl?.textContent || '';
+        const hit = this.matchFilterKeyword(card.textContent || '', keywords, author);
+        if (hit) {
+          card.setAttribute('data-bp-kw-hidden', '1');
+          hidden++;
+        } else if (card.getAttribute('data-bp-kw-hidden') === '1') {
+          card.removeAttribute('data-bp-kw-hidden');
+        }
+      }
+      return { hidden };
     },
 
     dismissPluginNotice(node) {
@@ -5464,81 +6131,10 @@
     },
   };
 
-  const UIManager = {
-    host: null,
-    shadow: null,
-    drawerOpen: false,
-    activeTab: 'accounts', // 'accounts' | 'speed' | 'download' | 'beauty' | 'more'
-    moreSubTab: 'lab', // 'lab' | 'settings' | 'discover'
-    qrViewOpen: false,
-    manualImportOpen: false,
-    editingAliasUid: null,
-    osdTimer: null,
-
-    init() {
-      if (document.getElementById('bilipulse-host')) return;
-
-      this.host = document.createElement('div');
-      this.host.id = 'bilipulse-host';
-      this.host.style.cssText = 'all: initial; position: fixed; z-index: 2147483640; top: 0; left: 0; pointer-events: none;';
-      document.documentElement.appendChild(this.host);
-
-      this.shadow = this.host.attachShadow({ mode: 'open' });
-      this.renderShell();
-      this.bindGlobalUiEvents();
-      this.restorePillPosition();
-      this.refreshAll();
-
-      // 兼容真正全屏模式：进入全屏时自动将 Shadow DOM 宿主挂载到全屏顶层容器内
-      const syncFullscreenMount = () => {
-        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-        const targetParent = fsEl || document.documentElement;
-        if (this.host && this.host.parentNode !== targetParent) {
-          targetParent.appendChild(this.host);
-        }
-      };
-      document.addEventListener('fullscreenchange', syncFullscreenMount);
-      document.addEventListener('webkitfullscreenchange', syncFullscreenMount);
-
-      // 注册油猴扩展菜单入口
-      if (typeof GM_registerMenuCommand === 'function') {
-        GM_registerMenuCommand('🚀 打开 BiliPulse 控制面板 (Alt+B)', () => this.openDrawerTab('accounts'));
-        GM_registerMenuCommand('🧭 破茧探索', () => {
-          this.moreSubTab = 'discover';
-          this.openDrawerTab('more');
-        });
-        GM_registerMenuCommand('👥 快速切换账号 (Alt+Q)', () => this.openDrawerTab('accounts'));
-        GM_registerMenuCommand('⬇️ 下载当前音视频 (Alt+D)', () => this.openDrawerTab('download'));
-        GM_registerMenuCommand('✨ 圆角毛玻璃美化包', () => this.openDrawerTab('beauty'));
-        GM_registerMenuCommand('⚡ 自定义倍速面板', () => this.openDrawerTab('speed'));
-        GM_registerMenuCommand('🎨 快速开关圆角毛玻璃', () => {
-          const s = Store.getSettings();
-          Store.saveSettings({ glassEnabled: !s.glassEnabled });
-          ThemePack.apply();
-          this.refreshAll();
-          this.toast(s.glassEnabled ? '已关闭圆角毛玻璃美化' : '✨ 已开启圆角毛玻璃美化', 'info');
-        });
-        GM_registerMenuCommand('👁️ 显示/隐藏悬浮胶囊', () => {
-          const s = Store.getSettings();
-          Store.saveSettings({ pillHidden: !s.pillHidden });
-          this.refreshAll();
-        });
-      }
-    },
-
-    syncPanelTheme() {
-      if (!this.host) return;
-      const s = Store.getSettings();
-      const radius = s.glassEnabled ? Math.max(10, Math.min(24, Number(s.glassRadius) || 14)) : 14;
-      const blur = s.glassEnabled ? Math.max(10, Math.min(30, Number(s.glassBlur) || 20)) : 20;
-      const useLightPill = s.glassEnabled && !ThemePack.isDarkActive(s);
-      this.host.style.setProperty('--bp-panel-r', `${radius}px`);
-      this.host.style.setProperty('--bp-panel-blur', `${blur}px`);
-      this.shadow?.getElementById('bp-pill')?.classList.toggle('light', useLightPill);
-    },
-
-    getStyles() {
-      return `
+  // ============================================================================
+  // 9.1 Shadow DOM 样式表 (UI_STYLES)
+  // ============================================================================
+  const UI_STYLES = `
         :host {
           --bp-pink: #fb7299;
           --bp-pink-hover: #ff85a7;
@@ -6383,6 +6979,85 @@
           to { opacity: 1; transform: translateY(0); }
         }
       `;
+
+  const UIManager = {
+    host: null,
+    shadow: null,
+    drawerOpen: false,
+    activeTab: 'accounts', // 'accounts' | 'speed' | 'download' | 'beauty' | 'more'
+    moreSubTab: 'lab', // 'lab' | 'settings' | 'discover'
+    qrViewOpen: false,
+    manualImportOpen: false,
+    editingAliasUid: null,
+    osdTimer: null,
+
+    init() {
+      if (document.getElementById('bilipulse-host')) return;
+
+      this.host = document.createElement('div');
+      this.host.id = 'bilipulse-host';
+      this.host.style.cssText = 'all: initial; position: fixed; z-index: 2147483640; top: 0; left: 0; pointer-events: none;';
+      document.documentElement.appendChild(this.host);
+
+      this.shadow = this.host.attachShadow({ mode: 'open' });
+      this.renderShell();
+      this.bindGlobalUiEvents();
+      this.restorePillPosition();
+      this.refreshAll();
+
+      // 兼容真正全屏模式：进入全屏时自动将 Shadow DOM 宿主挂载到全屏顶层容器内
+      const syncFullscreenMount = () => {
+        const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        const targetParent = fsEl || document.documentElement;
+        if (this.host && this.host.parentNode !== targetParent) {
+          targetParent.appendChild(this.host);
+        }
+      };
+      document.addEventListener('fullscreenchange', syncFullscreenMount);
+      document.addEventListener('webkitfullscreenchange', syncFullscreenMount);
+
+      // 注册油猴扩展菜单入口
+      if (typeof GM_registerMenuCommand === 'function') {
+        GM_registerMenuCommand('🚀 打开 BiliPulse 控制面板 (Alt+B)', () => this.openDrawerTab('accounts'));
+        GM_registerMenuCommand('🧭 破茧探索', () => {
+          this.moreSubTab = 'discover';
+          this.openDrawerTab('more');
+        });
+        GM_registerMenuCommand('👥 快速切换账号 (Alt+Q)', () => this.openDrawerTab('accounts'));
+        GM_registerMenuCommand('⬇️ 下载当前音视频 (Alt+D)', () => this.openDrawerTab('download'));
+        GM_registerMenuCommand('✨ 圆角毛玻璃美化包', () => this.openDrawerTab('beauty'));
+        GM_registerMenuCommand('⚡ 自定义倍速面板', () => this.openDrawerTab('speed'));
+        GM_registerMenuCommand('🎨 快速开关圆角毛玻璃', () => {
+          const s = Store.getSettings();
+          Store.saveSettings({ glassEnabled: !s.glassEnabled });
+          ThemePack.apply();
+          this.refreshAll();
+          this.toast(s.glassEnabled ? '已关闭圆角毛玻璃美化' : '✨ 已开启圆角毛玻璃美化', 'info');
+        });
+        GM_registerMenuCommand('👁️ 显示/隐藏悬浮胶囊', () => {
+          const s = Store.getSettings();
+          Store.saveSettings({ pillHidden: !s.pillHidden });
+          this.refreshAll();
+        });
+        GM_registerMenuCommand('⭐ GitHub 点 Star / 反馈建议', () => {
+          window.open(PROJECT_URL, '_blank', 'noopener');
+        });
+      }
+    },
+
+    syncPanelTheme() {
+      if (!this.host) return;
+      const s = Store.getSettings();
+      const radius = s.glassEnabled ? Math.max(10, Math.min(24, Number(s.glassRadius) || 14)) : 14;
+      const blur = s.glassEnabled ? Math.max(10, Math.min(30, Number(s.glassBlur) || 20)) : 20;
+      const useLightPill = s.glassEnabled && !ThemePack.isDarkActive(s);
+      this.host.style.setProperty('--bp-panel-r', `${radius}px`);
+      this.host.style.setProperty('--bp-panel-blur', `${blur}px`);
+      this.shadow?.getElementById('bp-pill')?.classList.toggle('light', useLightPill);
+    },
+
+    getStyles() {
+      return UI_STYLES;
     },
 
     renderShell() {
@@ -7286,7 +7961,57 @@
             提示：高画质 (1080P+/60帧/4K) 与 Hi-Res 无损音质取决于当前账号权限，可先在「👥 多号」切到大会员号再点「🔄 重新解析」。
           </div>
         </div>
+
+        <div class="bp-card">
+          <div class="bp-card-title"><span>⚙️ 大文件下载引擎</span></div>
+          ${(() => {
+            const st = Store.getSettings();
+            const canStream = typeof window.showSaveFilePicker === 'function';
+            return `
+              <div class="bp-toggle-row" style="padding:3px 0;">
+                <div>
+                  <div class="bp-toggle-label">分块断点续传 (≥24MB)</div>
+                  <div class="bp-toggle-desc">按 8MB 分块拉取，单块失败自动重试不重头下载</div>
+                </div>
+                <label class="bp-switch">
+                  <input type="checkbox" id="bp-dl-opt-chunk" ${st.chunkedDownload !== false ? 'checked' : ''} />
+                  <span class="bp-switch-slider"></span>
+                </label>
+              </div>
+              <div class="bp-toggle-row" style="padding:3px 0;">
+                <div>
+                  <div class="bp-toggle-label">Worker 后台线程合并</div>
+                  <div class="bp-toggle-desc">独立线程执行 fMP4 封装，界面不卡顿（失败自动回退）</div>
+                </div>
+                <label class="bp-switch">
+                  <input type="checkbox" id="bp-dl-opt-worker" ${st.useWorkerMux !== false ? 'checked' : ''} />
+                  <span class="bp-switch-slider"></span>
+                </label>
+              </div>
+              <div class="bp-toggle-row" style="padding:3px 0;">
+                <div>
+                  <div class="bp-toggle-label">流式直写磁盘 (实验性)</div>
+                  <div class="bp-toggle-desc">${canStream ? '使用 File System Access API 边合并边写盘' : '当前浏览器不支持 showSaveFilePicker，自动回退 Blob'}</div>
+                </div>
+                <label class="bp-switch">
+                  <input type="checkbox" id="bp-dl-opt-stream" ${st.preferStreamSave ? 'checked' : ''} ${canStream ? '' : 'disabled'} />
+                  <span class="bp-switch-slider"></span>
+                </label>
+              </div>
+            `;
+          })()}
+        </div>
       `;
+
+      body.querySelector('#bp-dl-opt-chunk')?.addEventListener('change', (e) => {
+        Store.saveSettings({ chunkedDownload: e.target.checked });
+      });
+      body.querySelector('#bp-dl-opt-worker')?.addEventListener('change', (e) => {
+        Store.saveSettings({ useWorkerMux: e.target.checked });
+      });
+      body.querySelector('#bp-dl-opt-stream')?.addEventListener('change', (e) => {
+        Store.saveSettings({ preferStreamSave: e.target.checked });
+      });
 
       body.querySelector('#bp-dl-refresh')?.addEventListener('click', () => {
         dl.resolveError = '';
@@ -7766,6 +8491,7 @@
             <button class="bp-btn bp-btn-blue" id="bp-shot-copy" style="flex:1;">📋 复制到剪贴板</button>
           </div>
           <div class="bp-btn-group" style="margin-top:6px;">
+            <button class="bp-btn bp-btn-sm" id="bp-pip-toggle">🖼️ 画中画 (PiP)</button>
             <button class="bp-btn bp-btn-sm" id="bp-copy-clean-url">🔗 纯净链接</button>
             <button class="bp-btn bp-btn-sm" id="bp-copy-time-url">⏱️ 带进度链接</button>
             <button class="bp-btn bp-btn-sm" id="bp-open-cover">🖼️ 提取封面</button>
@@ -7881,6 +8607,7 @@
         else navigator.clipboard?.writeText(clean);
         this.toast(withTime ? `已复制带时间戳纯净链接 (${formatTime(sec || 0)})` : '已复制纯净无追踪链接', 'success');
       };
+      body.querySelector('#bp-pip-toggle')?.addEventListener('click', () => PlayerEngine.togglePictureInPicture());
       body.querySelector('#bp-copy-clean-url')?.addEventListener('click', () => copyUrl(false));
       body.querySelector('#bp-copy-time-url')?.addEventListener('click', () => copyUrl(true));
       body.querySelector('#bp-open-cover')?.addEventListener('click', () => {
@@ -8066,16 +8793,48 @@
         </div>
 
         <div class="bp-card">
-          <div class="bp-card-title"><span>⌨️ 快捷键速查表</span></div>
-          <div style="display:grid; grid-template-columns: 1fr 1fr; gap:6px 10px; font-size:11.5px; color:#d1d5db;">
-            <div><span class="bp-kbd">Alt+B</span> 打开/关闭面板</div>
-            <div><span class="bp-kbd">Alt+Q</span> 快速切号面板</div>
-            <div><span class="bp-kbd">Alt+D</span> 音视频下载页</div>
-            <div><span class="bp-kbd">Alt+1~9</span> 秒切第 1~9 个号</div>
-            <div><span class="bp-kbd">Z</span> 1.0x ↔ 自定义倍速</div>
-            <div><span class="bp-kbd">X</span> / <span class="bp-kbd">C</span> 减速 / 加速</div>
-            <div><span class="bp-kbd">长按 \`</span> 临时冲刺倍速</div>
-            <div><span class="bp-kbd">Shift+S</span> 高清原画截图</div>
+          <div class="bp-card-title"><span>🚫 首页与搜索关键词 / UP 主屏蔽</span></div>
+          <div class="bp-row" style="margin-bottom:6px;gap:5px;">
+            <input class="bp-input" id="bp-kw-input" placeholder="输入关键词、up:UP名 或 /正则/i..." style="flex:1;" />
+            <button class="bp-btn bp-btn-primary bp-btn-sm" id="bp-kw-add">+ 添加</button>
+          </div>
+          <div class="bp-chip-grid" id="bp-kw-list">
+            ${(s.filterKeywords || []).length > 0
+              ? (s.filterKeywords || []).map((kw) => `
+                <span class="bp-chip" style="padding:3px 8px;display:inline-flex;align-items:center;gap:4px;">
+                  <span>${escapeHtml(kw)}</span>
+                  <button class="bp-chip-del" data-kw="${escapeHtml(kw)}" title="移除规则">×</button>
+                </span>`).join('')
+              : `<span class="bp-muted">暂无屏蔽词，支持普通词、<code>up:作者名</code>、<code>/正则/i</code></span>`
+            }
+          </div>
+        </div>
+
+        <div class="bp-card">
+          <div class="bp-card-title">
+            <span>⌨️ 快捷键自定义与冲突检测</span>
+            <button class="bp-btn bp-btn-sm" id="bp-hk-reset">恢复默认</button>
+          </div>
+          ${(() => {
+            const conflicts = HotkeyUtils.detectConflicts(s.hotkeys, s.sprintKey);
+            if (!conflicts.length) return '';
+            const msgs = conflicts.map((c) => {
+              const names = c.actions.map((a) => HotkeyUtils.ACTION_LABELS[a] || a).join(' / ');
+              return `<b>${escapeHtml(HotkeyUtils.formatLabel(c.combo))}</b> 冲突：${escapeHtml(names)}`;
+            });
+            return `<div class="bp-alert" style="margin-bottom:8px;">⚠️ ${msgs.join('<br/>')}</div>`;
+          })()}
+          <div style="display:grid; grid-template-columns: 1fr; gap:5px; font-size:11.5px; color:#d1d5db;">
+            ${Object.keys(DEFAULT_HOTKEYS).map((action) => `
+              <div class="bp-row" style="padding:3px 0; gap:6px;">
+                <span style="flex:1;">${escapeHtml(HotkeyUtils.ACTION_LABELS[action] || action)}</span>
+                <button class="bp-btn bp-btn-sm bp-hk-rec" data-action="${action}" style="min-width:86px; font-family:monospace;">${escapeHtml(HotkeyUtils.formatLabel(s.hotkeys?.[action] || ''))}</button>
+                <button class="bp-icon-btn bp-hk-clear" data-action="${action}" title="清除绑定" style="width:22px;height:22px;font-size:11px;">✕</button>
+              </div>
+            `).join('')}
+          </div>
+          <div class="bp-muted" style="margin-top:6px;">
+            保留键：<span class="bp-kbd">Alt+1~9</span> 秒切第 1~9 个账号 · <span class="bp-kbd">长按 ${escapeHtml(HotkeyUtils.formatLabel(s.sprintKey))}</span> 冲刺倍速（在「倍速」页设置）。点击键位按钮后按下新组合键即可录入，<code>Esc</code> 取消。
           </div>
         </div>
       `;
@@ -8132,6 +8891,83 @@
       bindToggle('bp-set-dl-tip', 'hideDownloadTip', () => PageEnhancer.apply());
       bindToggle('bp-set-end-overlay', 'hideEndOverlay', () => PageEnhancer.apply());
       bindToggle('bp-set-close-login', 'autoCloseLoginModal', () => PageEnhancer.apply());
+
+      // 首页与搜索关键词 / UP 主屏蔽
+      const addKw = () => {
+        const inp = body.querySelector('#bp-kw-input');
+        const val = (inp?.value || '').trim();
+        if (!val) return;
+        const cur = Store.getSettings().filterKeywords || [];
+        const next = PageEnhancer.normalizeKeywords([...cur, val]);
+        Store.saveSettings({ filterKeywords: next });
+        PageEnhancer.applyKeywordFilter(document);
+        this.renderSettingsTab(body);
+        this.toast(`🚫 已添加屏蔽规则：${val}`, 'success');
+      };
+      body.querySelector('#bp-kw-add')?.addEventListener('click', addKw);
+      body.querySelector('#bp-kw-input')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') addKw();
+      });
+      body.querySelectorAll('#bp-kw-list .bp-chip-del').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.dataset.kw;
+          const next = (Store.getSettings().filterKeywords || []).filter((k) => k !== target);
+          Store.saveSettings({ filterKeywords: next });
+          PageEnhancer.applyKeywordFilter(document);
+          this.renderSettingsTab(body);
+        });
+      });
+
+      // 自定义快捷键与冲突检测
+      body.querySelector('#bp-hk-reset')?.addEventListener('click', () => {
+        Store.saveSettings({ hotkeys: { ...DEFAULT_HOTKEYS } });
+        this.renderSettingsTab(body);
+        this.toast('⌨️ 已恢复默认快捷键', 'info');
+      });
+      body.querySelectorAll('.bp-hk-clear').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const action = btn.dataset.action;
+          const next = { ...(Store.getSettings().hotkeys || DEFAULT_HOTKEYS), [action]: '' };
+          Store.saveSettings({ hotkeys: next });
+          this.renderSettingsTab(body);
+        });
+      });
+      body.querySelectorAll('.bp-hk-rec').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const action = btn.dataset.action;
+          btn.textContent = '按下按键...';
+          btn.classList.add('bp-btn-primary');
+          const onKey = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (ev.code === 'Escape') {
+              document.removeEventListener('keydown', onKey, true);
+              this.renderSettingsTab(body);
+              return;
+            }
+            if (ev.code === 'Backspace' || ev.code === 'Delete') {
+              document.removeEventListener('keydown', onKey, true);
+              const next = { ...(Store.getSettings().hotkeys || DEFAULT_HOTKEYS), [action]: '' };
+              Store.saveSettings({ hotkeys: next });
+              this.renderSettingsTab(body);
+              return;
+            }
+            const combo = HotkeyUtils.fromKeyboardEvent(ev);
+            if (!combo) return;
+            document.removeEventListener('keydown', onKey, true);
+            const next = { ...(Store.getSettings().hotkeys || DEFAULT_HOTKEYS), [action]: combo };
+            Store.saveSettings({ hotkeys: next });
+            const conflicts = HotkeyUtils.detectConflicts(next, Store.getSettings().sprintKey);
+            this.renderSettingsTab(body);
+            if (conflicts.length > 0) {
+              this.toast(`⚠️ 快捷键 ${HotkeyUtils.formatLabel(combo)} 存在冲突，请在面板中调整`, 'warn');
+            } else {
+              this.toast(`⌨️ 已绑定：${HotkeyUtils.formatLabel(combo)}`, 'success');
+            }
+          };
+          document.addEventListener('keydown', onKey, true);
+        });
+      });
     },
   };
 
@@ -8204,9 +9040,9 @@
   // 只在没有文档的 Node 测试环境中开放内部模块。
   if (isTest) {
     globalThis.__BILIPULSE_TEST_HOOK__({
-      QRCodeEngine, CookieParser, SpeedUtils, UrlCleaner, WbiSigner, Fmp4Muxer, ThemePack,
-      GLASS_PRESETS, formatTime, DEFAULT_SETTINGS, STORAGE_KEYS, AccountManager, Store,
-      UIManager, MediaDownloader, PlayerEngine, Discovery, SubtitleEngine,
+      QRCodeEngine, CookieParser, SpeedUtils, HotkeyUtils, UrlCleaner, WbiSigner, Fmp4Muxer, ThemePack,
+      GLASS_PRESETS, formatTime, DEFAULT_HOTKEYS, DEFAULT_SETTINGS, STORAGE_KEYS, AccountManager, Store,
+      UIManager, MediaDownloader, PlayerEngine, PageEnhancer, Discovery, SubtitleEngine,
     });
     return;
   }

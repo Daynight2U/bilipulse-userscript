@@ -54,11 +54,14 @@ const {
   QRCodeEngine,
   CookieParser,
   SpeedUtils,
+  HotkeyUtils,
   UrlCleaner,
   WbiSigner,
   Fmp4Muxer,
   ThemePack,
+  PageEnhancer,
   GLASS_PRESETS,
+  DEFAULT_HOTKEYS,
   DEFAULT_SETTINGS,
   formatTime,
 } = exported;
@@ -558,11 +561,47 @@ try {
   abortedCtl.abort();
   await assert.rejects(() => Fmp4Muxer.muxAsync(vBuf, aBuf, { signal: abortedCtl.signal }), /__ABORTED__/);
 
+  // 4) 验证 muxInWorker 在无 Worker 环境下优雅回退至 muxAsync 且字节完全一致
+  const workerRes = await Fmp4Muxer.muxInWorker(vBuf, aBuf);
+  const workerConcat = Buffer.concat(workerRes.chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+  assert.equal(workerRes.usedWorker, false);
+  assert.equal(workerRes.totalBytes, merged.byteLength);
+  assert.ok(workerConcat.equals(Buffer.from(merged)));
+  await assert.rejects(() => Fmp4Muxer.muxInWorker(vBuf, aBuf, { signal: abortedCtl.signal }), /__ABORTED__/);
+
   console.log(
-    `  [PASS] Fmp4Muxer REAL binary muxing + async zero-copy & abort (${vStream.codec_name} ${vStream.width}x${vStream.height} + ${aStream.codec_name} ${aStream.sample_rate}Hz, duration=${Number(probe.format.duration).toFixed(2)}s, 0 decode errors)`
+    `  [PASS] Fmp4Muxer REAL binary muxing + async/worker fallback & abort (${vStream.codec_name} ${vStream.width}x${vStream.height} + ${aStream.codec_name} ${aStream.sample_rate}Hz, duration=${Number(probe.format.duration).toFixed(2)}s, 0 decode errors)`
   );
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
+
+// 5) HotkeyUtils 规范化、匹配、标签与冲突检测
+assert.equal(HotkeyUtils.normalizeCombo('shift+alt+KeyS'), 'Alt+Shift+KeyS');
+assert.equal(HotkeyUtils.normalizeCombo('ControlLeft'), '');
+assert.equal(HotkeyUtils.formatLabel('Alt+KeyB'), 'Alt+B');
+assert.equal(HotkeyUtils.formatLabel('Backquote'), '`');
+assert.equal(HotkeyUtils.formatLabel(''), '未绑定');
+assert.equal(HotkeyUtils.matches({ code: 'KeyP', altKey: true, ctrlKey: false, shiftKey: false, metaKey: false }, 'Alt+KeyP'), true);
+assert.equal(HotkeyUtils.matches({ code: 'KeyP', altKey: false, ctrlKey: false, shiftKey: false, metaKey: false }, 'Alt+KeyP'), false);
+assert.equal(HotkeyUtils.detectConflicts(DEFAULT_HOTKEYS, 'Backquote').length, 0);
+const dupConflicts = HotkeyUtils.detectConflicts({ ...DEFAULT_HOTKEYS, togglePip: 'KeyC' }, 'KeyZ');
+assert.ok(dupConflicts.some((c) => c.combo === 'KeyC' && c.actions.includes('speedUp') && c.actions.includes('togglePip')));
+assert.ok(dupConflicts.some((c) => c.combo === 'KeyZ' && c.actions.includes('speedToggle') && c.actions.includes('sprint')));
+const reservedConflicts = HotkeyUtils.detectConflicts({ ...DEFAULT_HOTKEYS, toggleDrawer: 'Alt+Digit1' }, 'Backquote');
+assert.ok(reservedConflicts.some((c) => c.combo === 'Alt+Digit1' && c.actions.includes('accountQuickSwitch')));
+console.log('  [PASS] HotkeyUtils (normalize, match, formatLabel, conflict detection)');
+
+// 6) PageEnhancer 关键词、UP主、正则与异常正则回退
+assert.equal(PageEnhancer.matchFilterKeyword('今日【原神】抽卡实况', ['原神']), '原神');
+assert.equal(PageEnhancer.matchFilterKeyword('Hello World', ['world']), 'world');
+assert.equal(PageEnhancer.matchFilterKeyword('标题内容', ['up:某UP'], '这是某UP的主页'), 'up:某UP');
+assert.equal(PageEnhancer.matchFilterKeyword('标题内容', ['up:别人'], '这是某UP的主页'), null);
+assert.equal(PageEnhancer.matchFilterKeyword('【直播回放】2026', ['/直播回放|切片/i']), '/直播回放|切片/i');
+assert.equal(PageEnhancer.matchFilterKeyword('正常教程视频', ['/直播回放|切片/i']), null);
+// 异常正则不应抛错，安全回退为字面匹配
+assert.equal(PageEnhancer.matchFilterKeyword('包含 /[unclosed/ 文本', ['/[unclosed/']), '/[unclosed/');
+assert.equal(PageEnhancer.matchFilterKeyword('普通文本', ['/[unclosed/']), null);
+console.log('  [PASS] PageEnhancer keyword/UP/regex filter & safe invalid-regex fallback');
 
 console.log('\nALL TESTS PASSED!');

@@ -1,0 +1,51 @@
+name: Bug Report / 问题反馈
+description: 反馈 BiliPulse 的运行时错误、兼容性或样式异常
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 脚本版本 (Script Version)
+      placeholder: 例如 1.6.0
+    validations:
+      required: true
+  - type: dropdown
+    id: manager
+    attributes:
+      label: 油猴管理器 (Userscript Manager)
+      options:
+        - Tampermonkey 5+ (篡改猴)
+        - ScriptCat (脚本猫)
+        - Violentmonkey (暴力猴)
+        - 其他 (请补充说明)
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: 浏览器及版本
+      placeholder: 例如 Chrome 131 / Edge 131 / Firefox 133
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: 问题页面 URL 或类型
+      placeholder: 例如 https://www.bilibili.com/video/BV... 或 message.bilibili.com
+    validations:
+      required: false
+  - type: textarea
+    id: description
+    attributes:
+      label: 复现步骤与预期表现
+      placeholder: 请描述如何复现问题，以及实际与预期的差异
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 控制台报错或截图（可选）
+      description: 请注意打码个人 Cookie 或账号隐私信息
+    validations:
+      required: false

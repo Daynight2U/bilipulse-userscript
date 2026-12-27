@@ -1,0 +1,276 @@
+  // ============================================================================
+  // 7.1 听视频模式混入模块 (ListenMixin · 独立音轨 / 睡眠定时 / 媒体键)
+  // ============================================================================
+  const ListenMixin = {
+    listenAutoContinue: false,
+    listenSleepTimer: null,
+    listenSleepEndAt: 0,
+    listenSession: null,
+    listenLayout: null,
+
+    attachListenButton(media) {
+      const player = media?.closest?.('.bpx-player-container, #bilibili-player');
+      const anchor = player?.querySelector('.bpx-player-ctrl-playbackrate, .bpx-player-ctrl-volume');
+      const session = this.listenSession;
+      if (session && (session.media !== media || !session.button.isConnected || this.listenLayout?.anchor !== anchor || session.key !== UrlCleaner.getVideoKey())) {
+        this.stopListening(session.media === media);
+      }
+      if (this.listenLayout && (!this.listenLayout.button.isConnected || this.listenLayout.anchor !== anchor)) {
+        this.listenLayout.observer.disconnect();
+        this.listenLayout.button.remove();
+        this.listenLayout = null;
+      }
+      if (!anchor || player.querySelector('.bp-listen')) return;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'bp-listen';
+      button.title = '听视频 · 使用独立音轨';
+      button.textContent = '听视频';
+      button.setAttribute('aria-pressed', 'false');
+      button.onclick = e => {
+        e.stopPropagation();
+        if (this.listenSession) {
+          this.listenAutoContinue = false;
+          this.stopListening(true);
+        } else {
+          this.startListening(player, button, this.getMediaElement());
+        }
+      };
+      anchor.before(button);
+      // 倍速文字可能在控件内偏上，按实际文本中心对齐，适应全屏和宽屏。
+      const label = anchor.querySelector('.bpx-player-ctrl-playbackrate-result');
+      const center = el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const rect = range.getBoundingClientRect();
+        return rect.height ? rect.top + rect.height / 2 : null;
+      };
+      let offset = 0;
+      const observer = new ResizeObserver(() => {
+        if (!button.isConnected || !anchor.offsetHeight) return;
+        const ref = label || anchor;
+        const font = getComputedStyle(ref);
+        button.style.fontFamily = font.fontFamily;
+        button.style.fontSize = font.fontSize;
+        button.style.fontWeight = font.fontWeight;
+        button.style.height = anchor.offsetHeight + 'px';
+        const box = anchor.getBoundingClientRect();
+        const target = (label && center(label)) ?? (box.top + box.height / 2);
+        const actual = center(button);
+        if (actual === null) return;
+        offset = Math.round(offset + target - actual);
+        button.style.translate = '0 ' + offset + 'px';
+      });
+      observer.observe(anchor);
+      observer.observe(button);
+      if (label) observer.observe(label);
+      this.listenLayout = { button, anchor, observer };
+    },
+
+    clearListenSleepTimer() {
+      if (this.listenSleepTimer) {
+        clearInterval(this.listenSleepTimer);
+        this.listenSleepTimer = null;
+      }
+      this.listenSleepEndAt = 0;
+    },
+
+    setListenSleepTimer(minutes, panel) {
+      this.clearListenSleepTimer();
+      const statusEl = panel?.querySelector?.('.bp-listen-sleep-status');
+      const updateButtons = (activeMin) => {
+        panel?.querySelectorAll?.('[data-sleep]').forEach((btn) => {
+          btn.classList.toggle('is-active', Number(btn.dataset.sleep) === activeMin);
+        });
+      };
+      if (!minutes || minutes <= 0) {
+        if (statusEl) statusEl.textContent = '';
+        updateButtons(0);
+        return;
+      }
+      this.listenSleepEndAt = Date.now() + minutes * 60 * 1000;
+      updateButtons(minutes);
+      const tick = () => {
+        const rem = Math.max(0, Math.ceil((this.listenSleepEndAt - Date.now()) / 1000));
+        if (rem <= 0) {
+          this.clearListenSleepTimer();
+          if (statusEl) statusEl.textContent = '⏰ 定时已到，已暂停播放';
+          updateButtons(0);
+          this.listenSession?.audio?.pause();
+          UIManager.toast('⏰ 听视频睡眠定时已到，已自动暂停', 'info');
+          return;
+        }
+        if (statusEl) statusEl.textContent = `⏰ ${formatTime(rem)} 后暂停`;
+      };
+      tick();
+      this.listenSleepTimer = setInterval(tick, 1000);
+    },
+
+    setupListenMediaSession(audio, media) {
+      const ms = globalThis.navigator?.mediaSession;
+      if (!ms) return;
+      try {
+        if (typeof globalThis.MediaMetadata === 'function') {
+          const title = (document.querySelector('h1.video-title, .video-title')?.textContent || document.title).trim();
+          const { name } = this.getUploaderInfo();
+          const cover = this.getCoverUrl();
+          ms.metadata = new globalThis.MediaMetadata({
+            title,
+            artist: name || 'Bilibili',
+            album: 'BiliPulse 听视频',
+            artwork: cover ? [{ src: cover }] : [],
+          });
+        }
+        ms.setActionHandler('play', () => audio.play?.().catch(() => {}));
+        ms.setActionHandler('pause', () => audio.pause?.());
+        ms.setActionHandler('seekbackward', (d) => {
+          audio.currentTime = Math.max(0, audio.currentTime - (d?.seekOffset || 10));
+        });
+        ms.setActionHandler('seekforward', (d) => {
+          audio.currentTime = Math.min(audio.duration || media?.duration || Infinity, audio.currentTime + (d?.seekOffset || 10));
+        });
+        ms.setActionHandler('seekto', (d) => {
+          if (typeof d?.seekTime === 'number') audio.currentTime = d.seekTime;
+        });
+      } catch {
+        // ignore unsupported mediaSession actions
+      }
+    },
+
+    clearListenMediaSession() {
+      const ms = globalThis.navigator?.mediaSession;
+      if (!ms) return;
+      for (const action of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) {
+        try { ms.setActionHandler(action, null); } catch {}
+      }
+    },
+
+    stopListening(restore) {
+      const session = this.listenSession;
+      if (!session) return;
+      this.listenSession = null;
+      this.clearListenSleepTimer();
+      this.clearListenMediaSession();
+      const { media, button, audio, panel, events, key, active } = session;
+      events.abort();
+      button.textContent = '听视频';
+      button.setAttribute('aria-pressed', 'false');
+      const time = audio.readyState ? audio.currentTime : session.position;
+      const resume = !audio.paused || session.starting || session.playing;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      panel.remove();
+      if (restore && active && media.isConnected && key === UrlCleaner.getVideoKey()) {
+        if (Number.isFinite(time)) media.currentTime = time;
+        if (resume && media.paused) media.play()?.catch(() => UIManager.toast('请点击播放继续观看', 'info'));
+      }
+    },
+
+    async startListening(player, button, media) {
+      if (!media || !player.contains(media)) return;
+      const audio = document.createElement('audio');
+      const panel = document.createElement('div');
+      const events = new AbortController();
+      const options = { signal: events.signal };
+      const session = { media, button, audio, panel, events, key: UrlCleaner.getVideoKey() };
+      this.listenSession = session;
+      button.textContent = '取消';
+      const current = () => this.listenSession === session && media.isConnected && session.key === UrlCleaner.getVideoKey();
+      const fail = () => {
+        if (!current()) return;
+        this.stopListening(true);
+        UIManager.toast('独立音轨不可用，已返回视频', 'warn');
+      };
+      try {
+        const data = await MediaDownloader.resolveCurrentVideo();
+        if (!current()) return;
+        const track = data?.audios.find(a => a.ext === 'm4a' && a.id !== 30250);
+        if (!track?.urls.length) return fail();
+        panel.className = 'bp-listen-panel';
+        panel.innerHTML =
+          '<strong>正在听视频</strong>' +
+          '<span>使用下方音频控件调整进度 · 点「看视频」返回</span>' +
+          '<div class="bp-listen-sleep">' +
+          '<button type="button" data-sleep="15">15分钟</button>' +
+          '<button type="button" data-sleep="30">30分钟</button>' +
+          '<button type="button" data-sleep="60">60分钟</button>' +
+          '<button type="button" data-sleep="0">取消定时</button>' +
+          '<span class="bp-listen-sleep-status"></span>' +
+          '</div>';
+        audio.controls = true;
+        panel.insertBefore(audio, panel.querySelector('.bp-listen-sleep'));
+        panel.querySelectorAll('[data-sleep]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const min = Number(btn.dataset.sleep) || 0;
+            this.setListenSleepTimer(min, panel);
+            if (min > 0) UIManager.toast(`⏰ 已设定 ${min} 分钟后自动暂停`, 'success');
+          });
+        });
+        for (const type of ['click', 'dblclick', 'keydown', 'pointerdown']) {
+          panel.addEventListener(type, e => e.stopPropagation());
+        }
+        const sync = () => {
+          audio.playbackRate = media.playbackRate;
+          audio.volume = media.volume;
+          audio.muted = media.muted;
+        };
+        const urls = [...new Set(track.urls.filter(Boolean))];
+        let attempt = 0;
+        let timeout;
+        session.position = media.currentTime;
+        const retry = () => {
+          if (!current()) return;
+          clearTimeout(timeout);
+          if (session.active && audio.readyState > 0) session.position = audio.currentTime;
+          if (attempt >= urls.length) return fail();
+          const index = attempt++;
+          timeout = setTimeout(retry, 15000);
+          audio.onloadedmetadata = async () => {
+            if (!current() || index !== attempt - 1) return;
+            try {
+              sync();
+              audio.currentTime = session.active ? session.position : media.currentTime;
+              if (!session.active) {
+                session.position = media.currentTime;
+                session.starting = !media.paused;
+                session.active = true;
+                this.listenAutoContinue = true;
+                media.pause();
+                (player.querySelector('.bpx-player-video-area') || player).append(panel);
+                button.textContent = '看视频';
+                button.setAttribute('aria-pressed', 'true');
+                this.setupListenMediaSession(audio, media);
+                media.addEventListener('play', () => {
+                  this.listenAutoContinue = false;
+                  this.stopListening(true);
+                }, options);
+                media.addEventListener('ratechange', sync, options);
+                media.addEventListener('volumechange', sync, options);
+                media.addEventListener('seeking', () => { audio.currentTime = media.currentTime; }, options);
+              }
+              if (session.starting || session.playing) await audio.play();
+              if (!current() || index !== attempt - 1) return;
+              session.starting = false;
+              clearTimeout(timeout);
+            } catch {
+              if (index === attempt - 1 && !audio.error) fail();
+            }
+          };
+          audio.src = urls[index];
+        };
+        events.signal.addEventListener('abort', () => {
+          clearTimeout(timeout);
+          audio.onloadedmetadata = null;
+        });
+        audio.addEventListener('play', () => { session.playing = true; }, options);
+        audio.addEventListener('pause', () => { if (!audio.error) session.playing = false; }, options);
+        audio.addEventListener('timeupdate', () => {
+          if (audio.readyState > 0) session.position = audio.currentTime;
+        }, options);
+        audio.addEventListener('error', retry, options);
+        retry();
+      } catch { fail(); }
+    },
+  };

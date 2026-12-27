@@ -497,3 +497,128 @@ test('UP 主独立倍速记忆按 mid 保存与读取', () => {
   assert.equal(store.getUploaderSpeed('4242'), 2.5);
   assert.equal(pe.getTargetInitialSpeed(), 2.5);
 });
+
+test('下载 · 分块 Range 续传在单块失败后仅重试失败块', async () => {
+  const { ctx, dl } = setup();
+  const payload = Uint8Array.from({ length: 20 }, (_, i) => i + 1);
+  const ranges = [];
+  let failedOnce = false;
+  ctx.GM_xmlhttpRequest = (opts) => {
+    const r = opts.headers.Range;
+    ranges.push(r);
+    const [, startStr, endStr] = r.match(/bytes=(\d+)-(\d+)/);
+    const start = Number(startStr);
+    const end = Number(endStr);
+    if (start === 9 && !failedOnce) {
+      failedOnce = true;
+      opts.onerror();
+      return { abort() {} };
+    }
+    const slice = payload.slice(start, end + 1).buffer;
+    opts.onload({
+      status: 206,
+      response: slice,
+      responseHeaders: `Content-Range: bytes ${start}-${end}/${payload.length}\r\n`,
+    });
+    return { abort() {} };
+  };
+  // 跳过退避等待
+  ctx.setTimeout = (fn) => { fn(); return 1; };
+  const buf = await dl.downloadChunkedSingle('https://cdn.test/v.m4s', null, null, { chunkSize: 8, maxRetries: 3 });
+  assert.deepEqual([...new Uint8Array(buf)], [...payload]);
+  // 预期: 0-0 probe, 1-8 chunk0, 9-16 fail, 9-16 retry, 17-19 chunk2 -> chunk0 不应被重复拉取
+  assert.deepEqual(ranges, ['bytes=0-0', 'bytes=1-8', 'bytes=9-16', 'bytes=9-16', 'bytes=17-19']);
+});
+
+test('下载 · 不支持 Range 的 200 响应无缝回退到整文件下载', async () => {
+  const { ctx, dl } = setup();
+  const payload = Uint8Array.from([10, 20, 30, 40]);
+  ctx.GM_xmlhttpRequest = (opts) => {
+    opts.onload({ status: 200, response: payload.buffer, responseHeaders: '' });
+    return { abort() {} };
+  };
+  const buf = await dl.downloadChunkedSingle('https://cdn.test/full.m4s', null, null, { chunkSize: 2, maxRetries: 2 });
+  assert.deepEqual([...new Uint8Array(buf)], [10, 20, 30, 40]);
+});
+
+test('下载 · File System Access 流式直写按顺序写入分片并关闭', async () => {
+  const { dl } = setup();
+  const written = [];
+  let closed = false;
+  let blobSaved = false;
+  dl.saveBlob = () => { blobSaved = true; };
+  const handle = {
+    async createWritable() {
+      return {
+        async write(chunk) { written.push(Array.from(chunk)); },
+        async close() { closed = true; },
+        async abort() {},
+      };
+    },
+  };
+  const mode = await dl.saveChunksToDisk([new Uint8Array([1, 2]), new Uint8Array([3, 4, 5])], 'a.mp4', 'video/mp4', handle);
+  assert.equal(mode, 'stream');
+  assert.equal(closed, true);
+  assert.equal(blobSaved, false);
+  assert.deepEqual(written, [[1, 2], [3, 4, 5]]);
+});
+
+test('画中画 · togglePictureInPicture 支持进入/退出并同步倍速', async () => {
+  const { ctx } = setup();
+  const pe = ctx.api.PlayerEngine;
+  let pipRequested = false;
+  let pipExited = false;
+  const video = {
+    playbackRate: 1.0,
+    disablePictureInPicture: true,
+    async requestPictureInPicture() {
+      pipRequested = true;
+      ctx.document.pictureInPictureElement = video;
+    },
+  };
+  ctx.document.pictureInPictureEnabled = true;
+  ctx.document.pictureInPictureElement = null;
+  ctx.document.exitPictureInPicture = async () => {
+    pipExited = true;
+    ctx.document.pictureInPictureElement = null;
+  };
+  pe.getMediaElement = () => video;
+  pe.activeSpeed = 2.0;
+
+  const enterRes = await pe.togglePictureInPicture();
+  assert.equal(enterRes.active, true);
+  assert.equal(pipRequested, true);
+  assert.equal(video.playbackRate, 2.0);
+
+  const exitRes = await pe.togglePictureInPicture();
+  assert.equal(exitRes.active, false);
+  assert.equal(pipExited, true);
+});
+
+test('配置导入导出 · v1.6.0 新字段完整往返', () => {
+  const { store } = setup();
+  store.saveSettings({
+    chunkedDownload: false,
+    useWorkerMux: false,
+    preferStreamSave: true,
+    hotkeys: { ...store.getSettings().hotkeys, togglePip: 'Alt+KeyO' },
+    filterKeywords: ['剧透', 'up:营销号'],
+  });
+  const exported = store.exportAllConfig();
+  assert.equal(exported.version, '1.6.0');
+  assert.equal(exported.settings.hotkeys.togglePip, 'Alt+KeyO');
+  assert.deepEqual(exported.settings.filterKeywords, ['剧透', 'up:营销号']);
+  assert.equal(exported.settings.chunkedDownload, false);
+  assert.equal(exported.settings.useWorkerMux, false);
+  assert.equal(exported.settings.preferStreamSave, true);
+
+  store.saveSettings({ filterKeywords: [], chunkedDownload: true, preferStreamSave: false });
+  const res = store.importAllConfig(JSON.stringify(exported));
+  assert.equal(res.ok, true);
+  const restored = store.getSettings();
+  assert.equal(restored.hotkeys.togglePip, 'Alt+KeyO');
+  assert.deepEqual(restored.filterKeywords, ['剧透', 'up:营销号']);
+  assert.equal(restored.chunkedDownload, false);
+  assert.equal(restored.useWorkerMux, false);
+  assert.equal(restored.preferStreamSave, true);
+});

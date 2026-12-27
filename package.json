@@ -1,6 +1,6 @@
 {
   "name": "bilipulse-userscript",
-  "version": "1.4.0",
+  "version": "1.6.0",
   "description": "BiliPulse · 电脑端 Bilibili(B站) 零依赖全能油猴脚本：无感多账号同时在线秒切（永不互踢）+ 0.1x~16x自定义倍速 + 高清音视频本地无损合并下载（免FFmpeg）+ 圆角毛玻璃全站美化包",
   "keywords": [
     "bilibili",
@@ -27,8 +27,10 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "build": "node scripts/build.mjs",
+    "check:build": "node scripts/build.mjs --check",
     "check": "node --check bilipulse.user.js",
-    "test": "node --check bilipulse.user.js && node tests/verify.mjs && node --test tests/regression.mjs",
+    "test": "npm run check:build && node --check bilipulse.user.js && node tests/verify.mjs && node --test tests/regression.mjs",
     "test:browser": "node --test tests/player.mjs"
   },
   "author": "Daynight2U",

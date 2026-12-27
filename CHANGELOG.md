@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to **BiliPulse** are documented in this file.
+
+## [1.6.0] - 2026-12-27
+
+### Added (Modular Architecture & v1.5.0/v1.6.0 Roadmap Complete)
+- **Modular `src/` Build Pipeline**: Split the monolithic 8,200+ line script into 18 clean ES modules under `src/core/*`, `src/modules/*`, `src/ui/*`, and `src/main.js`, plus zero-dependency bundler `scripts/build.mjs`. Builds identical single-file outputs to both root `bilipulse.user.js` (preserving Greasy Fork / ScriptCat auto-sync URLs) and `dist/bilipulse.user.js`, with `npm run check:build` enforced in CI.
+- **Web Worker Zero-Copy fMP4 Muxer (`Fmp4Muxer.muxInWorker`)**: Performs lossless fMP4 muxing in an inline Blob Worker with Transferable `ArrayBuffer`s, a CSP-safe startup handshake before transferring buffers, instant `worker.terminate()` on abort, and automatic fallback to main-thread `muxAsync`.
+- **Chunked HTTP `Range` Download & Per-Chunk Retry/Resume**: Streams ≥24 MB files in 8 MB chunks when the CDN returns `206 Partial Content`, retrying only failed chunks up to 3 times without re-downloading completed segments, with seamless fallback to single-request download.
+- **Streaming Disk Write (Experimental)**: Supports File System Access API (`showSaveFilePicker`) to write chunks straight to disk without assembling a full-file Blob in RAM, prompting early while user activation is active.
+- **Customizable Hotkeys & Real-Time Conflict Detection (`HotkeyUtils`)**: Click-to-record UI for 8 global/player shortcuts, `Esc` cancel, clear binding, live collision detection across actions, `sprintKey`, and reserved `Alt+1~9` quick account keys.
+- **Picture-in-Picture Enhancement (`Alt+P`)**: Toggle PiP from hotkey or Lab panel with automatic playback-rate sync and graceful `<bwp-video>` WASM fallback notices.
+- **Homepage & Search Keyword / UP Author Filter**: Hide matching video cards cleanly via plain case-insensitive text, `up:author` prefix, or `/regex/i` syntax (with safe fallback for invalid regexes).
+- **Open-Source Repo Polish**: Added `README_EN.md`, `CHANGELOG.md`, GitHub Issue templates, automated Tag Release workflow (`.github/workflows/release.yml`), and `docs/PROMOTION_PLAYBOOK.md`; added a non-intrusive `⭐ GitHub 点 Star / 反馈建议` menu entry.
+
+### Verified
+- `npm test`: build consistency check (`check:build`), `node --check`, `tests/verify.mjs` (QR, CookieParser, SpeedUtils, HotkeyUtils, WBI MD5, ThemePack, PageEnhancer filter, real FFmpeg/FFprobe mux + worker fallback), and 41/41 `tests/regression.mjs` tests passed.
+
+## [1.4.0] - 2026-12-26
+- Added **Per-Uploader Speed Memory** (`per_uploader` keyed by `mid`), **Auto Best Accessible Quality**, **Mouse Wheel Volume**, **Subtitle Text Search & Jump**, and **Non-Sensitive Config JSON Export/Import**.
+- Enhanced **Listen Mode** with 15/30/60 min sleep timer, MediaSession controls, and multi-P auto-continue.
+- Enhanced **Discovery (`破茧探索`)** with custom topics, like/dislike category weights, and recent topic deduplication.
+- Enhanced **ThemePack** with 3 performance tiers (`minimal` / `balanced` / `rich`), automatic night mode (22:00–07:00), and per-host disable toggle.
+- Enhanced **MediaDownloader** with estimated merged size, ≥300 MB warning, zero-copy `subarray` `muxAsync`, cancellable muxing, retry + backup CDN fallback.
+
+## [1.3.1] - 2026-12-25
+- Fixed `ReferenceError: media is not defined` inside the DOM observer.
+- Scoped player MutationObserver to the player container and throttled background checks.
+- Improved Listen Mode backup audio URL fallback and Playwright CI browser tests.
+
+## [1.3.0] - 2026-12-25
+- Added Listen Mode (`听视频`), homepage carousel hiding, `破茧探索`, and Star prompt.
+- Fixed `message.bilibili.com` dark mode adaptation, `search.bilibili.com` dropdown stacking order, and rounded top video corners.
+
+## [1.0.0 – 1.2.0] - Initial Releases
+- Multi-account seamless switching with pure-JS local QR code engine, `0.1x–16x` custom speed, pure-JS WBI + fMP4 muxer downloader, 5 rounded glassmorphism presets, screenshot, A-B loop, 300% audio boost, mirror/rotate/filters, and bookmarks.

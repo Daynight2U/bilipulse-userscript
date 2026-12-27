@@ -1,0 +1,25 @@
+name: Feature Request / 功能建议
+description: 为 BiliPulse 提出新功能、交互改进或主题建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      placeholder: 你在浏览 B 站时遇到了什么不便？
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: 期望的解决方案
+      placeholder: 希望 BiliPulse 如何实现或提供怎样的交互？
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 参考项目或补充信息（可选）
+    validations:
+      required: false
