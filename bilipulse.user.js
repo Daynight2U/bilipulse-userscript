@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.2.1
+// @version      1.2.2
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（内置本地扫码添号永不互踢、零打断静默切/保进度重载切、防误退保护）、0.1x~16x自由倍速融入原生菜单与长按冲刺、高清视频与纯音频无损下载（内置WBI签名+纯JS本地fMP4音画合并免FFmpeg）、5套圆角毛玻璃全站美化与自定义壁纸、高清截图、A-B复读、300%音量增强与页面净化。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC media downloader with built-in fMP4 muxer, rounded glassmorphism themes, screenshots, A-B loop & ad cleanup.
 // @author       Daynight2U
@@ -54,7 +54,8 @@
     }
   })();
 
-  if (!IS_TOP_WINDOW && !(typeof globalThis !== 'undefined' && globalThis.__BILIPULSE_TEST_HOOK__)) {
+  const isTest = typeof document === 'undefined' && typeof globalThis.__BILIPULSE_TEST_HOOK__ === 'function';
+  if (!IS_TOP_WINDOW && !isTest) {
     return;
   }
 
@@ -69,6 +70,7 @@
     VIDEO_SPEEDS: 'bp_video_speeds_v1',
     BOOKMARKS: 'bp_bookmarks_v1',
     SWITCH_EVENT: 'bp_switch_event_v1',
+    SESSION_CHANGE: 'bp_session_change_v1',
     UI_POS: 'bp_ui_pos_v1',
   };
 
@@ -1385,7 +1387,8 @@
       const opPopup = Math.min(0.96, Math.max(0.88, op + 0.16));
       const opSoft = Math.max(0.28, op - 0.16);
       const wallUrl = sanitizeCssUrl(s.glassWallpaperUrl);
-      const wallDim = Math.max(0, Math.min(75, Number(s.glassWallpaperDim) || 22)) / 100;
+      const dim = Number(s.glassWallpaperDim ?? DEFAULT_SETTINGS.glassWallpaperDim);
+      const wallDim = Math.max(0, Math.min(75, Number.isFinite(dim) ? dim : DEFAULT_SETTINGS.glassWallpaperDim)) / 100;
 
       const glassBg = isDark
         ? `rgba(18, 22, 34, ${op.toFixed(2)})`
@@ -2021,25 +2024,6 @@
     },
   };
 
-  // 测试钩子：仅在 Node 验证环境触发，浏览器中零开销
-  if (typeof globalThis !== 'undefined' && typeof globalThis.__BILIPULSE_TEST_HOOK__ === 'function') {
-    globalThis.__BILIPULSE_TEST_HOOK__({
-      QRCodeEngine,
-      CookieParser,
-      SpeedUtils,
-      UrlCleaner,
-      WbiSigner,
-      Fmp4Muxer,
-      ThemePack,
-      GLASS_PRESETS,
-      formatTime,
-      DEFAULT_SETTINGS,
-    });
-    if (typeof document === 'undefined') {
-      return;
-    }
-  }
-
   // ============================================================================
   // 4. 存储管理 (GM Storage + 跨标签页监听)
   // ============================================================================
@@ -2181,11 +2165,10 @@
     },
 
     async readCurrentAuthCookies() {
-      const cookies = await this.list({ domain: 'bilibili.com' });
+      const cookies = (await this.list({ domain: 'bilibili.com' })).filter((c) => AUTH_COOKIE_NAMES.includes(c.name));
       const map = {};
       const meta = {};
       for (const c of cookies) {
-        if (!AUTH_COOKIE_NAMES.includes(c.name)) continue;
         // 优先选用 .bilibili.com 根域 Cookie，避免子域残留覆盖
         const isRootDomain = c.domain === '.bilibili.com' || c.domain === 'bilibili.com';
         if (!map[c.name] || isRootDomain) {
@@ -2199,7 +2182,7 @@
           };
         }
       }
-      return { cookies: map, meta };
+      return { cookies: map, meta, snapshot: cookies };
     },
 
     async clearAllAuthCookies() {
@@ -2222,6 +2205,37 @@
       for (const name of AUTH_COOKIE_NAMES) {
         if (name === 'SESSDATA') continue;
         document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=.bilibili.com`;
+      }
+
+      const remaining = await this.list({ domain: 'bilibili.com' });
+      if (remaining.some((c) => AUTH_COOKIE_NAMES.includes(c.name))) {
+        throw new Error('未能清除旧登录凭证，请检查油猴 Cookie 权限');
+      }
+    },
+
+    async restoreAuthCookies(snapshot) {
+      // 回滚时保留同名 Cookie 的主机、路径、有效期，不能只写根域的合并值。
+      const matches = (list) => list.length === snapshot.length && snapshot.every((old) =>
+        list.some((c) => c.name === old.name && c.value === old.value &&
+          c.domain === old.domain && c.path === old.path));
+      if (matches((await this.readCurrentAuthCookies()).snapshot)) return;
+      await this.clearAllAuthCookies();
+      for (const c of snapshot) {
+        const domain = c.domain || '.bilibili.com';
+        const path = c.path || '/';
+        const details = {
+          url: 'https://' + domain.replace(/^\./, '') + path,
+          name: c.name, value: c.value, path, secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly),
+        };
+        const hostOnly = c.hostOnly ?? !domain.startsWith('.');
+        if (!hostOnly) details.domain = domain;
+        if (!c.session && c.expirationDate) details.expirationDate = c.expirationDate;
+        if (c.sameSite) details.sameSite = c.sameSite;
+        // 即使某一项恢复失败，也继续恢复其余凭证，最后统一核对。
+        try { await this.set(details); } catch {}
+      }
+      if (!matches((await this.readCurrentAuthCookies()).snapshot)) {
+        throw new Error('原登录凭证未完整恢复');
       }
     },
 
@@ -2250,6 +2264,10 @@
           expirationDate: exp,
         };
         await this.set(details);
+      }
+      const { cookies } = await this.readCurrentAuthCookies();
+      if (AUTH_COOKIE_NAMES.some((name) => cookieMap[name] && cookies[name] !== String(cookieMap[name]))) {
+        throw new Error('登录凭证写入不完整');
       }
     },
   };
@@ -2285,50 +2303,45 @@
     });
   }
 
-  async function fetchNavWithCookies(cookieMap) {
-    const cookieStr = CookieParser.buildCookieHeader(cookieMap);
-    // 方式 1：Tampermonkey 5+ 推荐的 anonymous + 顶层 cookie 属性
-    let res = await gmRequest({
-      url: 'https://api.bilibili.com/x/web-interface/nav',
-      anonymous: true,
-      cookie: cookieStr,
-    });
-    let json = null;
-    try {
-      json = JSON.parse(res.responseText);
-    } catch {
-      json = null;
+  function parseNavResponse(json) {
+    const d = json?.data;
+    if (json?.code === -101 || (json?.code === 0 && d?.isLogin === false)) {
+      return { isLogin: false, status: 'expired' };
     }
-
-    // 方式 2：兼容部分旧版/第三方脚本管理器（使用 headers.Cookie 回退）
-    if (!json || !json.data || !json.data.isLogin) {
-      res = await gmRequest({
-        url: 'https://api.bilibili.com/x/web-interface/nav',
-        anonymous: true,
-        headers: { Cookie: cookieStr },
-      });
-      try {
-        json = JSON.parse(res.responseText);
-      } catch {
-        json = null;
-      }
+    if (json?.code !== 0 || !d?.isLogin || !d.mid) {
+      return { isLogin: false, status: 'unknown' };
     }
-
-    if (!json || json.code !== 0 || !json.data) {
-      return { isLogin: false, raw: json };
-    }
-    const d = json.data;
     return {
-      isLogin: Boolean(d.isLogin),
-      uid: String(d.mid || cookieMap.DedeUserID || ''),
-      uname: d.uname || `UID_${d.mid || cookieMap.DedeUserID || '未知'}`,
+      isLogin: true,
+      status: 'valid',
+      uid: String(d.mid),
+      uname: d.uname || `UID_${d.mid}`,
       face: (d.face || '').replace(/^http:/, 'https:'),
       level: d.level_info?.current_level ?? 0,
       vipStatus: Number(d.vipStatus || 0),
       vipLabel: d.vip?.label?.text || (d.vipStatus ? '大会员' : ''),
       money: typeof d.money === 'number' ? d.money : null,
-      isSenior: Number(d.is_senior_member || 0),
     };
+  }
+
+  async function fetchNavWithCookies(cookieMap) {
+    if (!cookieMap?.SESSDATA) return { isLogin: false, status: 'unknown' };
+    const cookie = CookieParser.buildCookieHeader(cookieMap);
+    // 不同脚本管理器支持的 Cookie 参数不同。两次都明确未登录才判为过期。
+    let expired = true;
+    for (const options of [{ cookie }, { headers: { Cookie: cookie } }]) {
+      const res = await gmRequest({ url: 'https://api.bilibili.com/x/web-interface/nav', ...options });
+      let nav;
+      try {
+        if (res.status && (res.status < 200 || res.status >= 300)) throw new Error('接口异常');
+        nav = parseNavResponse(JSON.parse(res.responseText));
+      } catch {
+        nav = { isLogin: false, status: 'unknown' };
+      }
+      if (nav.isLogin) return nav;
+      if (nav.status !== 'expired') expired = false;
+    }
+    return { isLogin: false, status: expired ? 'expired' : 'unknown' };
   }
 
   async function fetchCurrentSessionNav() {
@@ -2336,26 +2349,23 @@
       const resp = await fetch('https://api.bilibili.com/x/web-interface/nav', {
         credentials: 'include',
         cache: 'no-store',
+        signal: globalThis.AbortSignal?.timeout?.(15000),
       });
-      const json = await resp.json();
-      if (!json || !json.data || !json.data.isLogin) {
-        return { isLogin: false };
-      }
-      const d = json.data;
-      return {
-        isLogin: true,
-        uid: String(d.mid || ''),
-        uname: d.uname || '',
-        face: (d.face || '').replace(/^http:/, 'https:'),
-        level: d.level_info?.current_level ?? 0,
-        vipStatus: Number(d.vipStatus || 0),
-        vipLabel: d.vip?.label?.text || (d.vipStatus ? '大会员' : ''),
-        money: typeof d.money === 'number' ? d.money : null,
-        isSenior: Number(d.is_senior_member || 0),
-      };
+      if (resp.ok === false) throw new Error('接口异常');
+      return parseNavResponse(await resp.json());
     } catch {
-      return { isLogin: false };
+      return { isLogin: false, status: 'unknown' };
     }
+  }
+
+  function verifiedUid(nav, cookies) {
+    if (!nav.isLogin || !nav.uid) {
+      throw new Error(nav.status === 'expired' ? '登录态已失效，请重新扫码' : '暂时无法核验账号，请稍后重试');
+    }
+    if (cookies.DedeUserID && String(cookies.DedeUserID) !== nav.uid) {
+      throw new Error('账号 UID 与登录凭证不一致，已取消操作');
+    }
+    return nav.uid;
   }
 
   // ============================================================================
@@ -2364,7 +2374,8 @@
   const AccountManager = {
     currentNav: null,
     qrPollTimer: null,
-    qrActive: false,
+    qrSession: null,
+    changingSession: false,
     onStateChange: null,
 
     emitChange() {
@@ -2373,16 +2384,26 @@
       }
     },
 
-    async init() {
-      const nav = await fetchCurrentSessionNav();
-      this.currentNav = nav;
+    // 共享标记也用于废弃切号前已发出、切号后才返回的请求。
+    sessionVersion() {
+      const change = GM_getValue(STORAGE_KEYS.SESSION_CHANGE, null);
+      return this.changingSession || change?.until > Date.now() ? null : (change?.id || '');
+    },
 
-      if (nav.isLogin && nav.uid) {
-        Store.setActiveUid(nav.uid);
-        const settings = Store.getSettings();
-        if (settings.autoCaptureAccount && CookieBridge.isSupported()) {
+    async init() {
+      const version = this.sessionVersion();
+      if (version === null) return;
+      const nav = await fetchCurrentSessionNav();
+      if (this.sessionVersion() !== version) return;
+      this.currentNav = nav;
+      if (nav.isLogin) {
+        if (Store.getSettings().autoCaptureAccount && CookieBridge.isSupported()) {
           await this.captureCurrentAccount({ silent: true, navData: nav });
+        } else {
+          Store.setActiveUid(nav.uid);
         }
+      } else if (nav.status === 'expired') {
+        Store.setActiveUid('');
       }
       this.emitChange();
     },
@@ -2394,15 +2415,17 @@
       const now = Date.now();
       if (idx >= 0) {
         const prev = accounts[idx];
+        const renewed = accountData.cookies?.SESSDATA && prev.cookies?.SESSDATA !== accountData.cookies.SESSDATA;
         accounts[idx] = {
           ...prev,
           ...accountData,
           uid,
           alias: accountData.alias !== undefined ? accountData.alias : (prev.alias || ''),
-          cookies: { ...(prev.cookies || {}), ...(accountData.cookies || {}) },
-          cookieMeta: { ...(prev.cookieMeta || {}), ...(accountData.cookieMeta || {}) },
+          cookies: renewed ? accountData.cookies : { ...prev.cookies, ...accountData.cookies },
+          refreshToken: accountData.refreshToken ?? (renewed ? '' : prev.refreshToken),
+          cookieMeta: accountData.cookieMeta ?? (renewed ? {} : prev.cookieMeta),
           updatedAt: now,
-          status: 'valid',
+          status: accountData.status || 'valid',
         };
       } else {
         accounts.push({
@@ -2419,12 +2442,19 @@
           refreshToken: accountData.refreshToken || '',
           addedAt: now,
           updatedAt: now,
-          status: 'valid',
+          status: accountData.status || 'valid',
         });
       }
       Store.saveAccounts(accounts);
       this.emitChange();
       return accounts;
+    },
+
+    // Cookie 跨子域共享，而 localStorage 按来源隔离，不能把其他子域留下的旧令牌存到新账号。
+    readRefreshToken(uid, token) {
+      if (!token) return undefined;
+      const belongsToOther = Store.getAccounts().some((a) => String(a.uid) !== uid && a.refreshToken === token);
+      return belongsToOther ? undefined : token;
     },
 
     async captureCurrentAccount({ silent = false, navData = null } = {}) {
@@ -2433,22 +2463,22 @@
         return null;
       }
       try {
+        const version = this.sessionVersion();
+        if (version === null) throw new Error('正在切换账号，请稍后再试');
         const [{ cookies, meta }, nav] = await Promise.all([
           CookieBridge.readCurrentAuthCookies(),
           navData ? Promise.resolve(navData) : fetchCurrentSessionNav(),
         ]);
+        if (this.sessionVersion() !== version) throw new Error('登录状态已变化，请重新保存');
         if (!cookies.SESSDATA) {
           if (!silent) UIManager.toast('当前未检测到有效登录态（缺少 SESSDATA）', 'warn');
           return null;
         }
-        const uid = String(nav.uid || cookies.DedeUserID || '');
-        if (!uid) {
-          if (!silent) UIManager.toast('未能识别当前账号 UID', 'warn');
-          return null;
-        }
-        let refreshToken = '';
+        const uid = verifiedUid(nav, cookies);
+        if (!cookies.DedeUserID) throw new Error('缺少 DedeUserID，未覆盖账号库');
+        let refreshToken;
         try {
-          refreshToken = localStorage.getItem('ac_time_value') || '';
+          refreshToken = this.readRefreshToken(uid, localStorage.getItem('ac_time_value'));
         } catch {
           // ignore
         }
@@ -2465,7 +2495,7 @@
           refreshToken,
         });
         Store.setActiveUid(uid);
-        this.currentNav = nav.isLogin ? nav : this.currentNav;
+        this.currentNav = nav;
         if (!silent) {
           UIManager.toast(`已保存账号：${nav.uname || uid}`, 'success');
         }
@@ -2477,116 +2507,134 @@
     },
 
     async switchTo(uid, modeOverride = null) {
+      const target = Store.getAccounts().find((a) => String(a.uid) === String(uid));
+      if (!target?.cookies?.SESSDATA ||
+          (target.cookies.DedeUserID && String(target.cookies.DedeUserID) !== String(uid))) {
+        UIManager.toast('该账号凭证不完整或 UID 不符，请重新扫码添加', 'error');
+        return false;
+      }
+      return this.changeSession(target, modeOverride || Store.getSettings().switchMode);
+    },
+
+    async changeSession(target, mode) {
       if (!CookieBridge.isSupported()) {
-        UIManager.toast('当前油猴不支持 GM_cookie，无法无感切号，请升级至 Tampermonkey 5.0+', 'error');
+        UIManager.toast('当前油猴不支持 GM_cookie，无法切换登录状态', 'error');
         return false;
       }
-      const accounts = Store.getAccounts();
-      const target = accounts.find((a) => String(a.uid) === String(uid));
-      if (!target || !target.cookies || !target.cookies.SESSDATA) {
-        UIManager.toast('该账号凭证不完整，请重新扫码添加', 'error');
+      const busy = () => {
+        UIManager.toast('正在切换账号，请稍后再试', 'warn');
         return false;
-      }
-
-      // 切换前先把当前正在用且已保存的账号刷新一下最新 Cookie，防止刷新过期的旧 Cookie 丢失
-      const currentActive = Store.getActiveUid();
-      if (currentActive && currentActive !== String(uid)) {
+      };
+      if (this.sessionVersion() === null) return busy();
+      this.changingSession = true;
+      const run = async () => {
+        // Web Locks 负责同源标签页。GM 标记覆盖其他 B 站子域，并允许异常退出后超时恢复。
+        const key = STORAGE_KEYS.SESSION_CHANGE;
+        if (GM_getValue(key, null)?.until > Date.now()) return busy();
+        const id = Date.now() + '-' + Math.random();
+        GM_setValue(key, { id, until: Date.now() + 60000 });
+        const ownsChange = () => GM_getValue(key, null)?.id === id;
         try {
-          const curRead = await CookieBridge.readCurrentAuthCookies();
-          if (curRead.cookies.SESSDATA && curRead.cookies.DedeUserID === currentActive) {
-            let curRt = '';
-            try { curRt = localStorage.getItem('ac_time_value') || ''; } catch {}
-            const curAcc = accounts.find((a) => String(a.uid) === currentActive);
-            if (curAcc) {
-              curAcc.cookies = { ...curAcc.cookies, ...curRead.cookies };
-              curAcc.cookieMeta = { ...curAcc.cookieMeta, ...curRead.meta };
-              if (curRt) curAcc.refreshToken = curRt;
-              curAcc.updatedAt = Date.now();
-              Store.saveAccounts(accounts);
-            }
-          }
-        } catch {
-          // non-blocking
+          return await this.applySession(target, mode, ownsChange);
+        } finally {
+          if (ownsChange()) GM_setValue(key, { id, until: 0 });
         }
-      }
-
-      const settings = Store.getSettings();
-      const mode = modeOverride || settings.switchMode || 'silent';
-
+      };
       try {
-        // 如果是重载模式，先记录视频播放进度/倍速/画面状态以便刷新后无感续播
-        if (mode === 'reload') {
-          PlayerEngine.saveResumeState();
+        const locks = globalThis.navigator?.locks;
+        if (locks?.request) {
+          return await locks.request('bilipulse-session', { ifAvailable: true }, (lock) => lock ? run() : busy());
         }
+        return await run();
+      } catch (err) {
+        UIManager.toast(`登录状态更新失败：${err.message}`, 'error');
+        return false;
+      } finally {
+        this.changingSession = false;
+      }
+    },
 
-        // 原子写入目标账号全部核心 Cookie (含 HttpOnly SESSDATA)
-        await CookieBridge.writeAuthCookies(target.cookies, target.cookieMeta || {});
+    async applySession(target, mode, ownsChange) {
+      const previous = await CookieBridge.readCurrentAuthCookies();
+      const oldUid = Store.getActiveUid();
+      const oldToken = localStorage.getItem('ac_time_value');
+      const setToken = (value) => {
+        if (value == null) localStorage.removeItem('ac_time_value');
+        else localStorage.setItem('ac_time_value', value);
+      };
+      if (!ownsChange()) throw new Error('其他标签页正在切换账号');
+      if (previous.cookies.SESSDATA && previous.cookies.DedeUserID === oldUid && oldUid !== target?.uid) {
+        const accounts = Store.getAccounts();
+        const current = accounts.find((a) => String(a.uid) === oldUid);
+        if (current) {
+          current.cookies = previous.cookies;
+          current.cookieMeta = previous.meta;
+          const token = this.readRefreshToken(oldUid, oldToken);
+          if (token) current.refreshToken = token;
+          current.updatedAt = Date.now();
+          Store.saveAccounts(accounts);
+        }
+      }
 
-        // 同步更新 localStorage.ac_time_value 避免 B 站串用上一个号的 refresh_token
-        try {
-          if (target.refreshToken) {
-            localStorage.setItem('ac_time_value', target.refreshToken);
-          } else {
-            localStorage.removeItem('ac_time_value');
+      let nav = { isLogin: false };
+      try {
+        if (target) {
+          await CookieBridge.writeAuthCookies(target.cookies, target.cookieMeta || {});
+          nav = await fetchCurrentSessionNav();
+          if (verifiedUid(nav, target.cookies) !== String(target.uid)) {
+            throw new Error('当前登录身份与目标账号不符');
           }
-        } catch {
-          // ignore
+        } else {
+          await CookieBridge.clearAllAuthCookies();
         }
-
-        Store.setActiveUid(target.uid);
+        if (!ownsChange()) throw new Error('其他标签页已更改登录状态');
+        setToken(target?.refreshToken || null);
+        Store.setActiveUid(target?.uid || '');
         GM_setValue(STORAGE_KEYS.SWITCH_EVENT, {
-          uid: String(target.uid),
-          uname: target.alias || target.uname,
-          face: target.face || '',
+          uid: String(target?.uid || ''),
+          uname: target?.alias || nav.uname || '',
+          face: nav.face || '',
           ts: Date.now(),
         });
-
-        if (mode === 'reload') {
-          UIManager.toast(`正在无感切换至「${target.alias || target.uname}」并续播...`, 'info');
-          setTimeout(() => {
-            window.location.reload();
-          }, 120);
-          return true;
-        }
-
-        // 零打断静默切换：不刷新页面，视频一帧不停！同时立刻向 B 站校验新身份并同步页头头像
-        const nav = await fetchCurrentSessionNav();
-        if (nav.isLogin && String(nav.uid) === String(target.uid)) {
-          this.currentNav = nav;
-          this.upsertAccount({
-            ...target,
-            uname: nav.uname,
-            face: nav.face,
-            level: nav.level,
-            vipStatus: nav.vipStatus,
-            vipLabel: nav.vipLabel,
-            money: nav.money,
-            status: 'valid',
-          });
-          this.syncBilibiliHeaderDom(nav);
-          const displayName = target.alias || nav.uname;
-          UIManager.toast(`⚡ 已无感切换至「${displayName}」（视频未中断）`, 'success');
-          PlayerEngine.showOsd(`👥 已切至 ${displayName}`);
-        } else {
-          // 可能是该账号登录态已在手机端下线或过期
-          const list = Store.getAccounts();
-          const expiredItem = list.find((a) => String(a.uid) === String(target.uid));
-          if (expiredItem) {
-            expiredItem.status = 'expired';
-            Store.saveAccounts(list);
+      } catch (err) {
+        try {
+          if (!ownsChange()) throw new Error('登录状态已变化');
+          await CookieBridge.restoreAuthCookies(previous.snapshot);
+          if (localStorage.getItem('ac_time_value') !== oldToken) setToken(oldToken);
+          if (Store.getActiveUid() !== oldUid) Store.setActiveUid(oldUid);
+        } catch {
+          if (ownsChange()) {
+            this.currentNav = null;
+            Store.setActiveUid('');
+            this.emitChange();
           }
-          this.currentNav = nav;
-          this.emitChange();
-          UIManager.toast(`账号「${target.alias || target.uname}」登录态可能已过期，请点击重新扫码续期`, 'warn');
+          UIManager.toast('无法确认已恢复原登录状态，请刷新并核对当前账号', 'error');
           return false;
         }
-
-        this.emitChange();
-        return true;
-      } catch (err) {
-        UIManager.toast(`切换失败：${err.message}`, 'error');
+        if (nav.status === 'expired') this.saveVerificationResults([[target, nav]]);
+        UIManager.toast(`切换失败，已保留原登录状态：${err.message}`, 'error');
         return false;
       }
+
+      this.currentNav = nav;
+      if (!target) {
+        this.emitChange();
+        UIManager.toast('已清除本地登录凭证，未调用服务端退出接口', 'success');
+        setTimeout(() => window.location.reload(), 450);
+        return true;
+      }
+      this.saveVerificationResults([[target, nav]]);
+      const name = target.alias || nav.uname;
+      if (mode === 'reload') {
+        PlayerEngine.saveResumeState();
+        UIManager.toast(`已切换至「${name}」，正在刷新续播...`, 'info');
+        setTimeout(() => window.location.reload(), 120);
+      } else {
+        this.syncBilibiliHeaderDom(nav);
+        UIManager.toast(`⚡ 已无感切换至「${name}」（视频未中断）`, 'success');
+        PlayerEngine.showOsd(`👥 已切至 ${name}`);
+      }
+      return true;
     },
 
     syncBilibiliHeaderDom(nav) {
@@ -2614,21 +2662,37 @@
     },
 
     async clearLocalSessionOnly() {
-      if (!CookieBridge.isSupported()) {
-        UIManager.toast('当前油猴不支持 GM_cookie', 'error');
-        return;
+      if (CookieBridge.isSupported()) await this.captureCurrentAccount({ silent: true });
+      return this.changeSession(null);
+    },
+
+    saveVerificationResults(results) {
+      // 网络请求期间列表可能已被本页或其他标签页修改。只合并仍属于同一会话的校验字段。
+      const accounts = Store.getAccounts();
+      const counts = { valid: 0, expired: 0, unknown: 0, skipped: 0 };
+      for (const [original, nav] of results) {
+        const acc = accounts.find((a) => String(a.uid) === String(original.uid));
+        if (!acc || AUTH_COOKIE_NAMES.some((name) => acc.cookies?.[name] !== original.cookies?.[name])) {
+          counts.skipped++;
+          continue;
+        }
+        if (nav.isLogin && nav.uid === String(acc.uid)) {
+          acc.uname = nav.uname || acc.uname;
+          acc.face = nav.face || acc.face;
+          acc.level = nav.level ?? acc.level;
+          acc.vipStatus = nav.vipStatus ?? acc.vipStatus;
+          acc.vipLabel = nav.vipLabel || '';
+          acc.money = nav.money ?? acc.money;
+          acc.status = 'valid';
+          acc.updatedAt = Date.now();
+        } else {
+          acc.status = nav.status === 'expired' ? 'expired' : 'unknown';
+        }
+        counts[acc.status]++;
       }
-      // 先保存当前已登录号，防止丢失
-      await this.captureCurrentAccount({ silent: true });
-      await CookieBridge.clearAllAuthCookies();
-      try {
-        localStorage.removeItem('ac_time_value');
-      } catch {}
-      Store.setActiveUid('');
-      this.currentNav = { isLogin: false };
+      if (results.length > counts.skipped) Store.saveAccounts(accounts);
       this.emitChange();
-      UIManager.toast('已仅清除本地 Cookie（原账号服务端仍保持在线，可安全登录新号）', 'success');
-      setTimeout(() => window.location.reload(), 450);
+      return counts;
     },
 
     async verifyAllAccounts() {
@@ -2638,33 +2702,18 @@
         return;
       }
       UIManager.toast(`正在检测 ${accounts.length} 个账号登录态...`, 'info');
-      let validCount = 0;
-      let expiredCount = 0;
-
+      const results = [];
       for (const acc of accounts) {
         try {
-          const nav = await fetchNavWithCookies(acc.cookies || {});
-          if (nav.isLogin) {
-            acc.uname = nav.uname || acc.uname;
-            acc.face = nav.face || acc.face;
-            acc.level = nav.level ?? acc.level;
-            acc.vipStatus = nav.vipStatus ?? acc.vipStatus;
-            acc.vipLabel = nav.vipLabel || '';
-            acc.money = nav.money ?? acc.money;
-            acc.status = 'valid';
-            acc.updatedAt = Date.now();
-            validCount++;
-          } else {
-            acc.status = 'expired';
-            expiredCount++;
-          }
+          results.push([acc, await fetchNavWithCookies(acc.cookies)]);
         } catch {
-          acc.status = 'unknown';
+          results.push([acc, { status: 'unknown' }]);
         }
       }
-      Store.saveAccounts(accounts);
-      this.emitChange();
-      UIManager.toast(`校验完成：${validCount} 个有效${expiredCount ? `，${expiredCount} 个已过期` : ''}`, expiredCount ? 'warn' : 'success');
+      const { valid, expired, unknown, skipped } = this.saveVerificationResults(results);
+      const summary = [`${valid} 个有效`, expired && `${expired} 个过期`, unknown && `${unknown} 个无法验证`,
+        skipped && `${skipped} 个已变更，跳过`].filter(Boolean).join('，');
+      UIManager.toast(`校验完成：${summary}`, expired || unknown ? 'warn' : 'success');
     },
 
     async importManualCookie(cookieStr, alias = '') {
@@ -2674,23 +2723,26 @@
         return false;
       }
       UIManager.toast('正在验证导入的 Cookie...', 'info');
-      const nav = await fetchNavWithCookies(parsed);
-      const uid = String(nav.uid || parsed.DedeUserID || '');
-      if (!nav.isLogin && !uid) {
-        UIManager.toast('该 Cookie 已失效或缺少 DedeUserID', 'error');
+      let nav, uid;
+      try {
+        nav = await fetchNavWithCookies(parsed);
+        uid = verifiedUid(nav, parsed);
+      } catch (err) {
+        UIManager.toast(`导入失败：${err.message}`, 'error');
         return false;
       }
+      parsed.DedeUserID = uid;
       this.upsertAccount({
         uid,
         uname: nav.uname || `UID_${uid}`,
-        alias: alias.trim(),
+        alias: alias.trim() || undefined,
         face: nav.face || '',
         level: nav.level ?? 0,
         vipStatus: nav.vipStatus ?? 0,
         vipLabel: nav.vipLabel || '',
         money: nav.money ?? null,
         cookies: parsed,
-        status: nav.isLogin ? 'valid' : 'unknown',
+        status: 'valid',
       });
       UIManager.toast(`导入成功：${alias.trim() || nav.uname || uid}`, 'success');
       return true;
@@ -2712,7 +2764,7 @@
     },
 
     stopQrLogin() {
-      this.qrActive = false;
+      this.qrSession = null;
       if (this.qrPollTimer) {
         clearTimeout(this.qrPollTimer);
         this.qrPollTimer = null;
@@ -2721,7 +2773,9 @@
 
     async startQrLogin({ onQrReady, onStatus, onSuccess, onError }) {
       this.stopQrLogin();
-      this.qrActive = true;
+      const session = {};
+      this.qrSession = session;
+      const isCurrent = () => this.qrSession === session;
       onStatus('正在向 B 站申请安全登录二维码...', 'loading');
 
       try {
@@ -2729,6 +2783,7 @@
           url: 'https://passport.bilibili.com/x/passport-login/web/qrcode/generate',
           anonymous: true,
         });
+        if (!isCurrent()) return;
         const json = JSON.parse(res.responseText);
         if (!json || json.code !== 0 || !json.data?.url || !json.data?.qrcode_key) {
           throw new Error(json?.message || '获取二维码失败');
@@ -2739,7 +2794,8 @@
         onStatus('请使用手机 B 站 App 扫码（完全不影响当前已登录账号）', 'waiting');
 
         const poll = async () => {
-          if (!this.qrActive) return;
+          if (!isCurrent()) return;
+          let confirmed = false;
           try {
             const pRes = await gmRequest({
               url: `https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=${encodeURIComponent(qrKey)}`,
@@ -2749,10 +2805,10 @@
             const data = pJson?.data || {};
             const code = data.code;
 
-            if (!this.qrActive) return;
+            if (!isCurrent()) return;
 
             if (code === 0) {
-              this.stopQrLogin();
+              confirmed = true;
               onStatus('扫码确认成功，正在提取安全凭证并拉取账号信息...', 'loading');
               // 双通道提取 Cookie：优先 Set-Cookie 原始值，再从 data.url 补全
               const fromHeaders = CookieParser.parseSetCookieHeaders(pRes.responseHeaders);
@@ -2764,10 +2820,9 @@
               }
 
               const nav = await fetchNavWithCookies(mergedCookies);
-              const uid = String(nav.uid || mergedCookies.DedeUserID || '');
-              if (!uid) {
-                throw new Error('未能解析新账号 UID');
-              }
+              if (!isCurrent()) return;
+              const uid = verifiedUid(nav, mergedCookies);
+              mergedCookies.DedeUserID = uid;
 
               this.upsertAccount({
                 uid,
@@ -2781,34 +2836,38 @@
                 refreshToken: data.refresh_token || '',
               });
 
+              this.stopQrLogin();
               onStatus(`添加成功！已将「${nav.uname || uid}」加入多账号库`, 'success');
               onSuccess({ uid, uname: nav.uname || uid, face: nav.face || '' });
               return;
             }
 
-            if (code === 86090) {
-              onStatus('📱 已扫码！请在手机上点击「确认登录」', 'scanned');
-            } else if (code === 86038) {
+            if (code === 86038 || Date.now() > expireAt) {
               this.stopQrLogin();
               onStatus('二维码已过期，请点击刷新重新生成', 'expired');
               return;
-            } else if (Date.now() > expireAt) {
-              this.stopQrLogin();
-              onStatus('二维码已超时，请点击刷新重新生成', 'expired');
-              return;
+            }
+            if (code === 86090) {
+              onStatus('📱 已扫码！请在手机上点击「确认登录」', 'scanned');
             }
           } catch (err) {
-            if (!this.qrActive) return;
+            if (!isCurrent()) return;
+            if (confirmed || Date.now() > expireAt) {
+              this.stopQrLogin();
+              onError(confirmed ? err.message : '二维码已超时，请点击刷新重新生成');
+              return;
+            }
             onStatus(`轮询波动，正在重试：${err.message}`, 'warn');
           }
 
-          if (this.qrActive) {
+          if (isCurrent()) {
             this.qrPollTimer = setTimeout(poll, 2000);
           }
         };
 
         this.qrPollTimer = setTimeout(poll, 1800);
       } catch (err) {
+        if (!isCurrent()) return;
         this.stopQrLogin();
         onError(err.message || '生成二维码失败');
       }
@@ -2854,9 +2913,10 @@
     activeSpeed: 1.0,
     lastCustomSpeed: 2.0,
     isSprinting: false,
-    preSprintSpeed: 1.0,
+    sprintRate: 1.0,
     sprintTimer: null,
-    sprintKeyDown: false,
+    sprintKeyDown: '',
+    nativeMenuBinding: null,
     suppressRateEventUntil: 0,
 
     // A-B 复读状态
@@ -2885,12 +2945,13 @@
     },
 
     boundMedia: null,
-    lastUrl: window.location.href,
+    lastUrl: '',
     autoScreenDoneForUrl: '',
     onSpeedChange: null,
     onVideoContextChange: null,
 
     init() {
+      this.lastUrl = window.location.href;
       const settings = Store.getSettings();
       this.activeSpeed = SpeedUtils.clamp(settings.currentSpeed);
       this.lastCustomSpeed = SpeedUtils.clamp(settings.lastCustomSpeed || 2.0);
@@ -2962,9 +3023,7 @@
 
       // 注入原生倍速菜单
       const settings = Store.getSettings();
-      if (settings.injectNativeRateMenu) {
-        this.injectNativeRateMenu();
-      }
+      this.injectNativeRateMenu(settings);
 
       // 维持当前目标倍速（防止 B 站内部偶发回退到 1.0）
       if (media && !this.isSprinting) {
@@ -2979,6 +3038,7 @@
     },
 
     onRouteChanged() {
+      this.stopSprint();
       // 切视频 / 切 P 时重置 A-B 复读点
       this.abLoop = { a: null, b: null, enabled: false };
       this.autoScreenDoneForUrl = '';
@@ -2998,6 +3058,7 @@
     },
 
     bindMedia(media) {
+      if (this.boundMedia) this.stopSprint();
       this.boundMedia = media;
       const targetSpeed = this.getTargetInitialSpeed();
       this.activeSpeed = targetSpeed;
@@ -3121,36 +3182,52 @@
       }
     },
 
-    injectNativeRateMenu() {
-      const menu = document.querySelector('.bpx-player-ctrl-playbackrate-menu');
-      if (!menu) return;
+    resetNativeRateMenu() {
+      const binding = this.nativeMenuBinding;
+      if (!binding) return;
+      this.nativeMenuBinding = null;
+      const { menu, items, onNativeClick } = binding;
+      menu.querySelectorAll('li[data-bp-custom="1"]').forEach((el) => el.remove());
+      for (const { li, display } of items) {
+        li.removeEventListener('click', onNativeClick);
+        li.style.display = display;
+        if (li.parentNode === menu) menu.appendChild(li);
+      }
+    },
 
-      const settings = Store.getSettings();
-      const presets = SpeedUtils.normalizePresets(settings.speedPresets);
+    injectNativeRateMenu(settings = Store.getSettings()) {
+      const menu = settings.injectNativeRateMenu && document.querySelector('.bpx-player-ctrl-playbackrate-menu');
+      if (!menu) {
+        this.resetNativeRateMenu();
+        return;
+      }
+      const presets = settings.speedPresets;
       const signature = presets.join(',');
-      if (menu.dataset.bpSignature === signature) {
+      const binding = this.nativeMenuBinding;
+      if (binding?.menu === menu && binding.signature === signature &&
+          binding.items.every(({ li }) => menu.contains(li))) {
         this.syncNativeRateDisplay(this.activeSpeed);
         return;
       }
 
-      // 移除之前注入的自定义项
-      menu.querySelectorAll('li[data-bp-custom="1"]').forEach((el) => el.remove());
-
-      // 收集原生已有的倍速值
+      this.resetNativeRateMenu();
+      const onNativeClick = (e) => {
+        const rate = Number(e.currentTarget.getAttribute('data-value'));
+        setTimeout(() => {
+          if (this.nativeMenuBinding?.onNativeClick === onNativeClick) this.setSpeed(rate, { showOsd: false });
+        }, 15);
+      };
+      const items = [];
       const existingMap = new Map();
       menu.querySelectorAll('.bpx-player-ctrl-playbackrate-menu-item').forEach((li) => {
-        const v = SpeedUtils.clamp(parseFloat(li.getAttribute('data-value')));
-        existingMap.set(v, li);
+        const rate = parseFloat(li.getAttribute('data-value'));
+        if (!Number.isFinite(rate)) return;
+        items.push({ li, display: li.style.display });
+        existingMap.set(rate, li);
+        if (!presets.includes(rate)) li.style.display = 'none';
       });
-
-      // 按从大到小排序（B站原生菜单是高倍速在最上面，低倍速在最下面）
+      this.nativeMenuBinding = { menu, signature, items, onNativeClick };
       const descPresets = [...presets].sort((a, b) => b - a);
-      const presetSet = new Set(descPresets);
-
-      // 隐藏不在自定义档位列表中的原生项（保留节点以防 B 站内部引用报错）
-      for (const [val, li] of existingMap.entries()) {
-        li.style.display = presetSet.has(val) ? '' : 'none';
-      }
 
       for (const rate of descPresets) {
         let li = existingMap.get(rate);
@@ -3171,33 +3248,26 @@
           );
         } else {
           li.style.display = '';
-          if (!li.dataset.bpBound) {
-            li.dataset.bpBound = '1';
-            li.addEventListener('click', () => {
-              setTimeout(() => this.setSpeed(rate, { showOsd: false }), 15);
-            });
-          }
+          li.addEventListener('click', onNativeClick);
         }
         menu.appendChild(li);
       }
 
-      menu.dataset.bpSignature = signature;
       this.syncNativeRateDisplay(this.activeSpeed);
     },
 
     syncNativeRateDisplay(rate) {
-      const safe = SpeedUtils.clamp(rate);
+      if (!this.nativeMenuBinding) return;
+      const safe = SpeedUtils.clamp(this.isSprinting ? this.sprintRate : rate);
       const label = document.querySelector('.bpx-player-ctrl-playbackrate-result');
-      if (label) {
-        label.textContent = safe === 1.0 ? '倍速' : SpeedUtils.format(safe);
-      }
-      const menu = document.querySelector('.bpx-player-ctrl-playbackrate-menu');
-      if (menu) {
-        menu.querySelectorAll('.bpx-player-ctrl-playbackrate-menu-item').forEach((li) => {
-          const val = SpeedUtils.clamp(parseFloat(li.getAttribute('data-value')));
-          li.classList.toggle('bpx-state-active', Math.abs(val - safe) < 0.01);
-        });
-      }
+      const text = safe === 1.0 ? '倍速' : SpeedUtils.format(safe);
+      // 重写相同文本也会触发 childList 观察器，导致每帧再次注入。
+      if (label && label.textContent !== text) label.textContent = text;
+      const { menu } = this.nativeMenuBinding;
+      menu.querySelectorAll('.bpx-player-ctrl-playbackrate-menu-item').forEach((li) => {
+        const val = parseFloat(li.getAttribute('data-value'));
+        li.classList.toggle('bpx-state-active', Math.abs(val - safe) < 0.01);
+      });
     },
 
     // A-B 区间复读
@@ -3573,9 +3643,7 @@
         requestAnimationFrame(() => {
           scheduled = false;
           const settings = Store.getSettings();
-          if (settings.injectNativeRateMenu) {
-            this.injectNativeRateMenu();
-          }
+          this.injectNativeRateMenu(settings);
           if (settings.autoCloseLoginModal) {
             PageEnhancer.dismissLoginModal();
           }
@@ -3585,6 +3653,17 @@
         childList: true,
         subtree: true,
       });
+    },
+
+    stopSprint() {
+      this.sprintKeyDown = '';
+      clearTimeout(this.sprintTimer);
+      this.sprintTimer = null;
+      if (!this.isSprinting) return;
+      this.isSprinting = false;
+      this.applyRateToMedia(this.boundMedia || this.getMediaElement(), this.activeSpeed);
+      this.syncNativeRateDisplay(this.activeSpeed);
+      this.showOsd(`⚡ 恢复 ${SpeedUtils.format(this.activeSpeed)}`);
     },
 
     installHotkeys() {
@@ -3640,13 +3719,13 @@
               return;
             }
             if (!this.sprintKeyDown) {
-              this.sprintKeyDown = true;
+              this.sprintKeyDown = e.code;
               const delay = settings.sprintKey === 'ArrowRight' ? 280 : 120;
               this.sprintTimer = setTimeout(() => {
                 if (!this.sprintKeyDown) return;
                 this.isSprinting = true;
-                this.preSprintSpeed = this.activeSpeed;
                 const sprintRate = SpeedUtils.clamp(settings.sprintSpeed || 3.5);
+                this.sprintRate = sprintRate;
                 this.applyRateToMedia(media, sprintRate);
                 this.syncNativeRateDisplay(sprintRate);
                 this.showOsd(`🚀 冲刺中 ${SpeedUtils.format(sprintRate)}`);
@@ -3677,29 +3756,14 @@
         true
       );
 
-      document.addEventListener(
-        'keyup',
-        (e) => {
-          const settings = Store.getSettings();
-          if (e.code !== settings.sprintKey) return;
-          this.sprintKeyDown = false;
-          if (this.sprintTimer) {
-            clearTimeout(this.sprintTimer);
-            this.sprintTimer = null;
-          }
-          if (this.isSprinting) {
-            this.isSprinting = false;
-            const restoreRate = this.preSprintSpeed || 1.0;
-            const media = this.getMediaElement();
-            if (media) {
-              this.applyRateToMedia(media, restoreRate);
-            }
-            this.syncNativeRateDisplay(restoreRate);
-            this.showOsd(`⚡ 恢复 ${SpeedUtils.format(restoreRate)}`);
-          }
-        },
-        true
-      );
+      document.addEventListener('keyup', (e) => {
+        if (e.code === this.sprintKeyDown) this.stopSprint();
+      }, true);
+      window.addEventListener('blur', () => this.stopSprint());
+      window.addEventListener('pagehide', () => this.stopSprint());
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) this.stopSprint();
+      });
     },
   };
 
@@ -3740,6 +3804,19 @@
     resolvedData: null,
     resolving: false,
     resolveError: '',
+    pendingResolve: null,
+
+    resetResolution() {
+      this.pendingResolve = null;
+      this.resolving = false;
+      this.resolvedKey = '';
+      this.resolvedData = null;
+      this.resolveError = '';
+    },
+
+    get currentData() {
+      return this.resolvedKey === UrlCleaner.getVideoKey() ? this.resolvedData : null;
+    },
     selectedVideoIdx: 0,
     selectedAudioIdx: 0,
 
@@ -3797,17 +3874,25 @@
       if (!force && this.resolvedKey === key && this.resolvedData) {
         return this.resolvedData;
       }
+      // 切 P 或连续点重新解析时，仅允许最后一次请求更新面板。
+      const request = {};
+      this.pendingResolve = request;
+      const isCurrent = () => this.pendingResolve === request && UrlCleaner.getVideoKey() === key;
       this.resolving = true;
+      this.resolvedKey = key;
+      this.resolvedData = null;
       this.resolveError = '';
       this.emitChange();
 
       try {
         const meta = await this.extractVideoMeta();
+        if (!isCurrent()) return null;
         if (!meta) {
           throw new Error('当前页面不是可解析的视频或番剧播放页');
         }
 
         const { dash, directMp4 } = await this.fetchPlayStreams(meta);
+        if (!isCurrent()) return null;
 
         // 整理视频流（按清晰度降序，同清晰度优先 AVC/H.264 便于全平台兼容）
         const rawVideos = Array.isArray(dash?.video) ? dash.video : [];
@@ -3869,12 +3954,14 @@
           })
           .sort((a, b) => b.bandwidth - a.bandwidth);
 
+        if (!videos.length && !audios.length && !directMp4) {
+          throw new Error('当前分集没有可用的音视频流，请检查登录状态或重试');
+        }
         // 默认选中兼容度最高的 192K/132K AAC M4A（便于合并 MP4 时所有播放器兼容）
         const preferredAudioIdx = audios.findIndex((a) => a.ext === 'm4a' && a.id !== 30250);
         this.selectedVideoIdx = 0;
         this.selectedAudioIdx = preferredAudioIdx >= 0 ? preferredAudioIdx : 0;
 
-        this.resolvedKey = key;
         this.resolvedData = {
           meta,
           videos,
@@ -3882,14 +3969,17 @@
           directMp4,
           duration: dash?.duration || meta.duration || 0,
         };
-        this.resolving = false;
-        this.emitChange();
         return this.resolvedData;
       } catch (err) {
-        this.resolving = false;
-        this.resolveError = err.message || '解析视频流失败';
-        this.emitChange();
+        if (isCurrent()) this.resolveError = err.message || '解析视频流失败';
         return null;
+      } finally {
+        if (this.pendingResolve === request) {
+          this.pendingResolve = null;
+          this.resolving = false;
+          if (UrlCleaner.getVideoKey() !== key) this.resetResolution();
+          this.emitChange();
+        }
       }
     },
 
@@ -3905,26 +3995,28 @@
         const aid = avMatch ? avMatch[1] : '';
         const p = Math.max(1, parseInt(search.get('p') || '1', 10) || 1);
 
-        // 优先检查页面内嵌 __INITIAL_STATE__ 是否与当前 URL 一致
+        const getPart = (video) => {
+          const page = video.pages?.[p - 1];
+          const cid = page?.cid || (p === 1 && !video.pages?.length ? video.cid : null);
+          if (!cid) return null;
+          return {
+            kind: 'video',
+            bvid: video.bvid || bvid,
+            aid: video.aid || aid,
+            cid,
+            p,
+            title: video.title || document.title,
+            partTitle: video.pages?.length > 1 ? page.part || `P${p}` : '',
+            duration: page?.duration || video.duration || 0,
+          };
+        };
+
         const st = window.__INITIAL_STATE__?.videoData;
         if (st && ((bvid && st.bvid === bvid) || (aid && String(st.aid) === aid))) {
-          const pageObj = (st.pages || [])[p - 1] || st.pages?.[0];
-          const cid = pageObj?.cid || st.cid;
-          if (cid) {
-            return {
-              kind: 'video',
-              bvid: st.bvid,
-              aid: st.aid,
-              cid,
-              p,
-              title: st.title || document.title,
-              partTitle: (st.pages?.length || 0) > 1 ? pageObj?.part || `P${p}` : '',
-              duration: pageObj?.duration || st.duration || 0,
-            };
-          }
+          const part = getPart(st);
+          if (part) return part;
         }
-
-        // SPA 跳转后 __INITIAL_STATE__ 可能未刷新，实时拉取 view API
+        // 内嵌数据缺失或已过期时重新查询。找不到指定分 P 时不回退到第一集。
         const q = bvid ? `bvid=${encodeURIComponent(bvid)}` : `aid=${encodeURIComponent(aid)}`;
         const resp = await fetch(`https://api.bilibili.com/x/web-interface/view?${q}`, {
           credentials: 'include',
@@ -3933,18 +4025,9 @@
         if (json?.code !== 0 || !json.data) {
           throw new Error(json?.message || '获取视频信息失败');
         }
-        const d = json.data;
-        const pageObj = (d.pages || [])[p - 1] || d.pages?.[0];
-        return {
-          kind: 'video',
-          bvid: d.bvid,
-          aid: d.aid,
-          cid: pageObj?.cid || d.cid,
-          p,
-          title: d.title || document.title,
-          partTitle: (d.pages?.length || 0) > 1 ? pageObj?.part || `P${p}` : '',
-          duration: pageObj?.duration || d.duration || 0,
-        };
+        const part = getPart(json.data);
+        if (!part) throw new Error(`未能定位当前视频的 P${p}，请检查分集`);
+        return part;
       }
 
       // 2) 番剧 / 影视 /bangumi/play/ep... 或 ss...
@@ -3961,10 +4044,8 @@
         const result = json?.result;
         if (!result) throw new Error(json?.message || '获取番剧信息失败');
         const eps = result.episodes || [];
-        const targetEp = epId
-          ? eps.find((e) => String(e.id) === epId) || eps[0]
-          : eps[0];
-        if (!targetEp) throw new Error('未能定位当前番剧分集');
+        const targetEp = epId ? eps.find((e) => String(e.id) === epId) : eps[0];
+        if (!targetEp?.cid) throw new Error('未能定位当前番剧分集');
         return {
           kind: 'bangumi',
           epId: targetEp.id,
@@ -3978,6 +4059,18 @@
       }
 
       return null;
+    },
+
+    // durl 数组可能包含连续的多个片段，不能把第一段当作完整文件。
+    singleMp4(data) {
+      if (data?.durl?.length !== 1 || !data.durl[0]?.url) return null;
+      const [file] = data.durl;
+      return {
+        qn: data.quality || 80,
+        label: `${this.QN_LABELS[data.quality] || '高清'} 官方直连 MP4`,
+        size: file.size || 0,
+        urls: [file.url, ...(file.backup_url || [])].filter(Boolean),
+      };
     },
 
     async fetchPlayStreams(meta) {
@@ -3998,15 +4091,7 @@
             { credentials: 'include' }
           );
           const mp4Json = await mp4Resp.json();
-          const durl = mp4Json?.result?.durl?.[0];
-          if (durl?.url) {
-            directMp4 = {
-              qn: mp4Json?.result?.quality || 80,
-              label: `${this.QN_LABELS[mp4Json?.result?.quality] || '高清'} 官方直连 MP4`,
-              size: durl.size || 0,
-              urls: [durl.url, ...(durl.backup_url || [])].filter(Boolean),
-            };
-          }
+          directMp4 = this.singleMp4(mp4Json?.result);
         } catch {
           // optional
         }
@@ -4042,7 +4127,7 @@
       // 若 WBI 失败，回退至页面内嵌 window.__playinfo__ 或旧接口
       if (!dash) {
         const pi = window.__playinfo__?.data;
-        if (pi?.dash) {
+        if (pi?.dash && pi.cid && String(pi.cid) === String(meta.cid)) {
           dash = pi.dash;
         } else {
           const fbResp = await fetch(
@@ -4074,15 +4159,7 @@
           credentials: 'include',
         });
         const mp4Json = await mp4Resp.json();
-        const durl = mp4Json?.data?.durl?.[0];
-        if (durl?.url) {
-          directMp4 = {
-            qn: mp4Json.data.quality || 80,
-            label: `${this.QN_LABELS[mp4Json.data.quality] || '高清'} 官方直连 MP4`,
-            size: durl.size || 0,
-            urls: [durl.url, ...(durl.backup_url || [])].filter(Boolean),
-          };
-        }
+        directMp4 = this.singleMp4(mp4Json?.data);
       } catch {
         // optional
       }
@@ -4189,7 +4266,7 @@
     },
 
     async downloadMergedMp4() {
-      const data = this.resolvedData;
+      const data = this.currentData;
       if (!data) return;
       const video = data.videos[this.selectedVideoIdx];
       const audio = data.audios[this.selectedAudioIdx];
@@ -4235,7 +4312,7 @@
     },
 
     async downloadAudioOnly() {
-      const data = this.resolvedData;
+      const data = this.currentData;
       const audio = data?.audios?.[this.selectedAudioIdx];
       if (!audio) return UIManager.toast('未找到音频轨', 'warn');
 
@@ -4256,7 +4333,7 @@
     },
 
     async downloadVideoOnly() {
-      const data = this.resolvedData;
+      const data = this.currentData;
       const video = data?.videos?.[this.selectedVideoIdx];
       if (!video) return UIManager.toast('未找到视频轨', 'warn');
 
@@ -4275,7 +4352,7 @@
     },
 
     async downloadDirectMp4() {
-      const data = this.resolvedData;
+      const data = this.currentData;
       const mp4 = data?.directMp4;
       if (!mp4) return UIManager.toast('当前视频无直连 MP4 流，请使用上方「合并完整视频」', 'warn');
 
@@ -4294,7 +4371,7 @@
     },
 
     copyFfmpegCommand() {
-      const data = this.resolvedData;
+      const data = this.currentData;
       const video = data?.videos?.[this.selectedVideoIdx];
       const audio = data?.audios?.[this.selectedAudioIdx];
       if (!video || !audio) return UIManager.toast('请先解析音视频流', 'warn');
@@ -4315,9 +4392,10 @@
 
     apply() {
       const s = Store.getSettings();
-      const rules = [
-        `.bpx-player-ctrl-playbackrate-menu { max-height: 360px !important; overflow-y: auto !important; scrollbar-width: thin; }`,
-      ];
+      const rules = [];
+      if (s.injectNativeRateMenu) {
+        rules.push('.bpx-player-ctrl-playbackrate-menu { max-height: 360px !important; overflow-y: auto !important; scrollbar-width: thin; }');
+      }
 
       if (s.hideHomeAds) {
         rules.push(`
@@ -5445,6 +5523,10 @@
     },
 
     openDrawerTab(tab = 'accounts') {
+      if (tab !== 'accounts' && this.qrViewOpen) {
+        AccountManager.stopQrLogin();
+        this.qrViewOpen = false;
+      }
       this.activeTab = tab;
       this.drawerOpen = true;
       this.shadow.getElementById('bp-drawer').classList.add('open');
@@ -5560,6 +5642,8 @@
       const accounts = Store.getAccounts();
       const activeUid = Store.getActiveUid();
       const cookieOk = CookieBridge.isSupported();
+      const qrCanvas = this.qrViewOpen && body.querySelector('#bp-qr-canvas');
+      const qrStatus = this.qrViewOpen && body.querySelector('#bp-qr-status');
 
       body.innerHTML = `
         ${!cookieOk ? `
@@ -5685,6 +5769,9 @@
         </div>
       `;
 
+      // 面板刷新时保留已经绘好的二维码及其状态。
+      if (qrCanvas) body.querySelector('#bp-qr-canvas')?.replaceWith(qrCanvas);
+      if (qrStatus) body.querySelector('#bp-qr-status')?.replaceWith(qrStatus);
       // 绑定事件
       body.querySelectorAll('.bp-seg-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -5820,13 +5907,7 @@
       if (!canvas || !statusEl) return;
 
       AccountManager.startQrLogin({
-        onQrReady: (qrUrl) => {
-          try {
-            QRCodeEngine.renderToCanvas(canvas, qrUrl, 188);
-          } catch (err) {
-            statusEl.textContent = `二维码绘制失败：${err.message}`;
-          }
-        },
+        onQrReady: (qrUrl) => QRCodeEngine.renderToCanvas(canvas, qrUrl, 188),
         onStatus: (msg, type) => {
           const el = this.shadow.getElementById('bp-qr-status');
           if (!el) return;
@@ -6737,7 +6818,10 @@
 
       bindToggle('bp-set-protect-logout', 'protectNativeLogout');
       bindToggle('bp-set-auto-capture', 'autoCaptureAccount');
-      bindToggle('bp-set-native-rate', 'injectNativeRateMenu', () => PlayerEngine.injectNativeRateMenu());
+      bindToggle('bp-set-native-rate', 'injectNativeRateMenu', () => {
+        PageEnhancer.apply();
+        PlayerEngine.injectNativeRateMenu();
+      });
       bindToggle('bp-set-dock', 'autoDockPill', () => this.updatePill());
       bindToggle('bp-set-home-ads', 'hideHomeAds', () => PageEnhancer.apply());
       bindToggle('bp-set-right-promo', 'hideRightPromo', () => PageEnhancer.apply());
@@ -6761,9 +6845,7 @@
     PlayerEngine.onVideoContextChange = () => {
       // 路由切换时清理旧视频的解析缓存
       if (MediaDownloader.resolvedKey !== UrlCleaner.getVideoKey()) {
-        MediaDownloader.resolvedKey = '';
-        MediaDownloader.resolvedData = null;
-        MediaDownloader.resolveError = '';
+        MediaDownloader.resetResolution();
       }
       if (UIManager.drawerOpen && (UIManager.activeTab === 'more' || UIManager.activeTab === 'download')) {
         UIManager.renderActiveTab();
@@ -6791,9 +6873,10 @@
     if (typeof GM_addValueChangeListener === 'function') {
       GM_addValueChangeListener(STORAGE_KEYS.SWITCH_EVENT, (_name, _oldVal, newVal, remote) => {
         if (!remote || !newVal) return;
-        AccountManager.syncBilibiliHeaderDom({ face: newVal.face, uname: newVal.uname });
+        AccountManager.currentNav = newVal.uid ? { ...newVal, isLogin: true } : { isLogin: false };
+        AccountManager.syncBilibiliHeaderDom(AccountManager.currentNav);
         UIManager.refreshAll();
-        UIManager.toast(`已同步其他标签页切换至「${newVal.uname || newVal.uid}」`, 'info');
+        UIManager.toast(newVal.uid ? `已同步其他标签页切换至「${newVal.uname || newVal.uid}」` : '其他标签页已清除登录状态', 'info');
       });
 
       GM_addValueChangeListener(STORAGE_KEYS.ACCOUNTS, (_name, _oldVal, _newVal, remote) => {
@@ -6804,10 +6887,21 @@
         if (remote) {
           PageEnhancer.apply();
           ThemePack.apply();
+          PlayerEngine.injectNativeRateMenu();
           UIManager.refreshAll();
         }
       });
     }
+  }
+
+  // 只在没有文档的 Node 测试环境中开放内部模块。
+  if (isTest) {
+    globalThis.__BILIPULSE_TEST_HOOK__({
+      QRCodeEngine, CookieParser, SpeedUtils, UrlCleaner, WbiSigner, Fmp4Muxer, ThemePack,
+      GLASS_PRESETS, formatTime, DEFAULT_SETTINGS, STORAGE_KEYS, AccountManager, Store,
+      UIManager, MediaDownloader, PlayerEngine,
+    });
+    return;
   }
 
   if (document.readyState === 'loading') {

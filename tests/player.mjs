@@ -1,0 +1,119 @@
+// 使用本地 Chromium 验证真实 DOM 变化。拦截所有网络请求，页面和 GM API 均为模拟环境。
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+
+const source = readFileSync(new URL('../bilipulse.user.js', import.meta.url), 'utf8');
+const pwPath = process.env.BP_PLAYWRIGHT || 'playwright';
+describe('P · Chromium 播放器最小页面', () => {
+  let browser, page;
+  after(async () => { await browser?.close(); });
+  before(async () => {
+    const { chromium } = createRequire(import.meta.url)(pwPath);
+    browser = await chromium.launch({ headless: true, executablePath: process.env.BP_CHROMIUM || undefined });
+    page = await browser.newPage();
+    const items = [2, 1.5, 1.25, 1, 0.75, 0.5].map(x =>
+      '<li class="bpx-player-ctrl-playbackrate-menu-item" data-value="' + x + '">' + x + '</li>').join('');
+    const html = '<!doctype html><html><body><div id="bilibili-player"><video></video>' +
+      '<span class="bpx-player-ctrl-playbackrate-result">倍速</span>' +
+      '<ul class="bpx-player-ctrl-playbackrate-menu">' + items + '</ul></div></body></html>';
+    await page.route('**/*', r => r.request().isNavigationRequest()
+      ? r.fulfill({ contentType: 'text/html; charset=utf-8', body: html }) : r.abort());
+    await page.goto('https://test.invalid/video/BVtest');
+    await page.evaluate(() => {
+      const values = new Map();
+      window.readCount = 0;
+      window.GM_getValue = (key, def) => { readCount++; return structuredClone(values.get(key) ?? def); };
+      window.GM_setValue = (key, val) => values.set(key, structuredClone(val));
+      window.fetch = async () => ({ json: async () => ({ code: -101, data: { isLogin: false } }) });
+      window.labelChanges = 0;
+      const label = document.querySelector('.bpx-player-ctrl-playbackrate-result');
+      new MutationObserver(ms => { labelChanges += ms.length; }).observe(label, { childList: true });
+    });
+    await page.addScriptTag({ content: source });
+    await page.waitForSelector('[data-bp-custom]', { state: 'attached', timeout: 5000 });
+    await page.waitForTimeout(250);
+  });
+  test('P1 · 闲置时不持续重写倍速标签', async t => {
+    const stats = await page.evaluate(async () => {
+      const before = labelChanges, reads = readCount;
+      await new Promise(done => setTimeout(done, 1500));
+      return { changes: labelChanges - before, gmReads: readCount - reads };
+    });
+    t.diagnostic('1500ms 内标签变化 ' + stats.changes + ' 次，GM 读取 ' + stats.gmReads + ' 次');
+    assert.ok(stats.changes < 5, '静止页面的菜单发生了连续刷新');
+  });
+  test('P2 · 冲刺时窗口失焦应该恢复原速', async () => {
+    const rates = await page.evaluate(async () => {
+      const wait = ms => new Promise(done => setTimeout(done, ms));
+      const media = document.querySelector('video');
+      const before = media.playbackRate;
+      const fire = type => document.dispatchEvent(new KeyboardEvent(type, { code: 'Backquote', bubbles: true }));
+      fire('keydown');
+      await wait(300);
+      const sprint = media.playbackRate;
+      window.dispatchEvent(new Event('blur'));
+      await wait(150);
+      const blur = media.playbackRate;
+      fire('keyup');
+      return { before, sprint, blur };
+    });
+    assert.ok(rates.sprint > rates.before);
+    assert.equal(rates.blur, rates.before);
+  });
+  test('P3 · 关闭注入后恢复原有顺序，重新开启不会重复注入', async () => {
+    const result = await page.evaluate(() => {
+      const ui = document.getElementById('bilipulse-host').shadowRoot;
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', altKey: true, bubbles: true }));
+      ui.querySelector('[data-tab="more"]').click();
+      ui.querySelector('[data-sub="settings"], [data-subtab="settings"]').click();
+      const toggle = ui.getElementById('bp-set-native-rate');
+      const count = () => document.querySelectorAll('[data-bp-custom]').length;
+      const before = count();
+      toggle.click();
+      const disabled = count();
+      const native = [...document.querySelectorAll('li[data-value]')].map(li => Number(li.dataset.value));
+      toggle.click();
+      return { before, disabled, native, after: count() };
+    });
+    assert.equal(result.disabled, 0);
+    assert.deepEqual(result.native, [2, 1.5, 1.25, 1, 0.75, 0.5]);
+    assert.ok(result.before > 0);
+    assert.equal(result.after, result.before);
+  });
+
+  test('自定义档位、原生档位和冲刺显示均可同步', async () => {
+    const result = await page.evaluate(async () => {
+      const wait = ms => new Promise(done => setTimeout(done, ms));
+      const label = document.querySelector('.bpx-player-ctrl-playbackrate-result');
+      const snap = () => [document.querySelector('video').playbackRate, label.textContent];
+      document.querySelector('li[data-value="3"]').click();
+      const custom = snap();
+      document.querySelector('li[data-value="1.5"]').click();
+      await wait(60);
+      const native = snap();
+      const fire = type => document.dispatchEvent(new KeyboardEvent(type, { code: 'Backquote', bubbles: true }));
+      fire('keydown');
+      await wait(300);
+      const sprint = snap();
+      fire('keyup');
+      return { custom, native, sprint, restored: snap() };
+    });
+    assert.deepEqual(result.custom, [3, '3.0x']);
+    assert.deepEqual(result.native, [1.5, '1.5x']);
+    assert.deepEqual(result.sprint, [3.5, '3.5x']);
+    assert.deepEqual(result.restored, result.native);
+  });
+
+  test('长按计时完成前失焦不会延迟进入冲刺', async () => {
+    assert.equal(await page.evaluate(async () => {
+      const media = document.querySelector('video');
+      const rate = media.playbackRate;
+      document.dispatchEvent(new KeyboardEvent('keydown', { code: 'Backquote', bubbles: true }));
+      window.dispatchEvent(new Event('blur'));
+      await new Promise(done => setTimeout(done, 250));
+      return media.playbackRate === rate;
+    }), true);
+  });
+});

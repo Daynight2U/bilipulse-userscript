@@ -1,0 +1,378 @@
+// 通过脚本的 Node 测试入口加载运行时。用内存存储、模拟请求和可控时钟隔离各用例。
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const source = readFileSync(new URL('../bilipulse.user.js', import.meta.url), 'utf8');
+
+function account(uid) {
+  return {
+    uid, uname: '示例' + uid, alias: '备注' + uid, status: 'valid',
+    cookies: { SESSDATA: 'mock-' + uid, bili_jct: 'mock-csrf-' + uid, DedeUserID: uid },
+    refreshToken: 'mock-token-' + uid,
+  };
+}
+
+const json = value => ({ json: async () => value });
+const nav = uid => ({ code: 0, data: { isLogin: true, mid: Number(uid), uname: '示例' + uid } });
+const loggedOut = { code: -101, data: { isLogin: false } };
+const offline = async () => { throw Error('模拟断网'); };
+
+function setup() {
+  const storage = {};
+  const local = new Map([['ac_time_value', account('1').refreshToken]]);
+  const jar = account('1').cookies;
+  const location = new URL('https://test.invalid/video/BVtest?p=1');
+  const jobs = new Map();
+  let seq = 0;
+  const ctx = {
+    URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView, Blob,
+    window: { location },
+    __BILIPULSE_TEST_HOOK__(api) { ctx.api = api; },
+    localStorage: {
+      getItem: k => local.get(k), setItem: (k, v) => local.set(k, v), removeItem: k => local.delete(k),
+    },
+    fetch: async () => json(nav(jar.DedeUserID)),
+    GM_xmlhttpRequest: o => o.onload({ responseText: JSON.stringify(nav('2')) }),
+    GM_getValue: (k, d) => structuredClone(storage[k] ?? d),
+    GM_setValue: (k, v) => { storage[k] = structuredClone(v); },
+    GM: { cookie: {
+      list: async () => Object.entries(jar).map(([name, value]) => ({ name, value, domain: '.bilibili.com', path: '/' })),
+      delete: async ({ name }) => { delete jar[name]; },
+      set: async ({ name, value }) => { jar[name] = value; },
+    } },
+    setTimeout(fn) { jobs.set(++seq, fn); return seq; },
+    clearTimeout(key) { jobs.delete(key); },
+  };
+  vm.runInNewContext(source, ctx, { filename: 'bilipulse.user.js' });
+  ctx.document = { cookie: '', querySelector: () => null, querySelectorAll: () => [] };
+  const { AccountManager: manager, Store: store, UIManager, MediaDownloader: dl, STORAGE_KEYS } = ctx.api;
+  const messages = [];
+  UIManager.toast = (message) => messages.push(message);
+  UIManager.showPlayerOsd = () => {};
+  store.saveAccounts([account('1'), account('2')]);
+  store.setActiveUid('1');
+  async function tick() {
+    const [key, fn] = jobs.entries().next().value || [];
+    assert.ok(fn, '应有一次轮询');
+    jobs.delete(key);
+    await fn();
+  }
+  function state() {
+    return {
+      jar, active: store.getActiveUid(), token: local.get('ac_time_value'),
+      broadcast: storage[STORAGE_KEYS.SWITCH_EVENT]?.uid,
+    };
+  }
+  return { ctx, manager, store, dl, state, tick, jobs, location, messages };
+}
+
+test('对照组 · 正常切换后身份一致', async () => {
+  const { manager, state } = setup();
+  assert.equal(await manager.switchTo('2', 'silent'), true);
+  assert.deepEqual(state(), { jar: account('2').cookies, active: '2', token: 'mock-token-2', broadcast: '2' });
+});
+
+test('A1 · 写入第二个 Cookie 失败时恢复原会话', async () => {
+  const { ctx, manager, state } = setup();
+  const previous = structuredClone(state());
+  const write = ctx.GM.cookie.set;
+  ctx.GM.cookie.set = async d => {
+    if (d.name === 'bili_jct' && d.value === 'mock-csrf-2') throw Error('模拟写入失败');
+    await write(d);
+  };
+  assert.equal(await manager.switchTo('2', 'silent'), false);
+  assert.deepEqual(state(), previous);
+});
+
+test('A2 · 校验断网时不广播切换成功，不将账号判为过期', async () => {
+  const { ctx, manager, state, store } = setup();
+  const previous = structuredClone(state());
+  ctx.fetch = offline;
+  ctx.GM_xmlhttpRequest = o => o.onerror({ error: '模拟断网' });
+  const result = await manager.switchTo('2', 'silent');
+  const expired = store.getAccounts()[1].status === 'expired';
+  assert.deepEqual([result, state().broadcast, expired], [false, undefined, false]);
+  assert.deepEqual(state(), previous);
+});
+
+test('重载切换也须通过校验，失败时不刷新、不广播', async () => {
+  for (const reply of [loggedOut, nav('3'), { code: -500 }]) {
+    const { ctx, manager, store, jobs, state } = setup();
+    const previous = structuredClone(state());
+    ctx.fetch = async () => json(reply);
+    assert.equal(await manager.switchTo('2', 'reload'), false);
+    assert.deepEqual(state(), previous);
+    assert.equal(jobs.size, 0);
+    assert.equal(store.getAccounts()[1].status === 'expired', reply === loggedOut);
+  }
+});
+
+test('模拟写入被静默忽略时也能发现并恢复', async () => {
+  const { ctx, manager, state } = setup();
+  const previous = structuredClone(state());
+  const write = ctx.GM.cookie.set;
+  ctx.GM.cookie.set = async d => { if (d.value !== 'mock-csrf-2') await write(d); };
+  assert.equal(await manager.switchTo('2'), false);
+  assert.deepEqual(state(), previous);
+});
+
+test('无法完整回滚时清空当前身份并提示用户核对', async () => {
+  const { ctx, manager, messages, state } = setup();
+  ctx.GM.cookie.set = async () => { throw Error('写入不可用'); };
+  assert.equal(await manager.switchTo('2'), false);
+  assert.equal(state().active, '');
+  assert.equal(state().broadcast, undefined);
+  assert.match(messages.at(-1), /核对/);
+});
+
+test('快速重复切换时只有首次请求能更改会话', async () => {
+  const { manager, state } = setup();
+  const first = manager.switchTo('2');
+  assert.equal(await manager.switchTo('1'), false);
+  assert.equal(await first, true);
+  assert.equal(state().active, '2');
+  assert.equal(state().jar.DedeUserID, '2');
+});
+
+test('登录状态变化前的初始化响应不能覆盖切换结果', async () => {
+  const { ctx, manager, state } = setup();
+  const load = Promise.withResolvers();
+  const original = ctx.fetch;
+  ctx.fetch = () => load.promise;
+  const pendingInit = manager.init();
+  ctx.fetch = original;
+  assert.equal(await manager.switchTo('2'), true);
+  load.resolve(json(nav('1')));
+  await pendingInit;
+  assert.equal(manager.currentNav.uid, '2');
+  assert.equal(state().active, '2');
+});
+
+test('广播写入失败时恢复 Cookie、UID 和刷新令牌', async () => {
+  const { ctx, manager, state } = setup();
+  const previous = structuredClone(state());
+  const save = ctx.GM_setValue;
+  ctx.GM_setValue = (key, value) => {
+    if (key === ctx.api.STORAGE_KEYS.SWITCH_EVENT) throw Error('模拟存储异常');
+    save(key, value);
+  };
+  assert.equal(await manager.switchTo('2'), false);
+  assert.deepEqual(state(), previous);
+});
+
+test('子域缺少令牌或保留了其他账号的令牌时，不覆盖当前账号的正确令牌', async () => {
+  const { ctx, manager, store } = setup();
+  for (const stale of ['', 'mock-token-2']) {
+    ctx.localStorage.setItem('ac_time_value', stale);
+    assert.equal(await manager.captureCurrentAccount(), '1');
+    assert.equal(store.getAccounts()[0].refreshToken, 'mock-token-1');
+  }
+  assert.equal(await manager.switchTo('2'), true);
+  assert.equal(store.getAccounts()[0].refreshToken, 'mock-token-1');
+});
+
+test('重载模式仅在校验通过后安排一次刷新', async () => {
+  const { manager, jobs, state } = setup();
+  assert.equal(await manager.switchTo('2', 'reload'), true);
+  assert.equal(jobs.size, 1);
+  assert.equal(state().broadcast, '2');
+});
+
+test('仅清本地凭证时保留账号库，并同步清空当前账号', async () => {
+  const { manager, store, state } = setup();
+  assert.equal(await manager.clearLocalSessionOnly(), true);
+  assert.deepEqual(state(), { jar: {}, active: '', token: undefined, broadcast: '' });
+  assert.equal(store.getAccounts()[0].cookies.SESSDATA, 'mock-1');
+});
+
+test('A3 · 旧的用户信息与当前 Cookie 身份不符时不覆盖其他账号', async () => {
+  const { manager, store } = setup();
+  await manager.captureCurrentAccount({ silent: true, navData: { isLogin: true, uid: '2', uname: '示例2' } });
+  assert.deepEqual(store.getAccounts()[1].cookies, account('2').cookies);
+});
+
+test('A4 · 全库检测期间新建、删除和修改备注均保留', async () => {
+  const { ctx, manager, store } = setup();
+  ctx.GM_xmlhttpRequest = o => {
+    const uid = (o.cookie || o.headers.Cookie).includes('mock-1') ? '1' : '2';
+    o.onload({ responseText: JSON.stringify(nav(uid)) });
+  };
+  const checking = manager.verifyAllAccounts();
+  manager.deleteAccount('1');
+  manager.updateAlias('2', '已修改');
+  manager.upsertAccount(account('3'));
+  await checking;
+  assert.deepEqual(store.getAccounts().map(a => [a.uid, a.alias]), [['2', '已修改'], ['3', '备注3']]);
+});
+
+test('A5 · 手动导入确认未登录的凭证时不覆盖原记录', async () => {
+  const { ctx, manager, store } = setup();
+  ctx.GM_xmlhttpRequest = o => o.onload({ responseText: JSON.stringify(loggedOut) });
+  const ok = await manager.importManualCookie('DedeUserID=2; SESSDATA=mock-invalid');
+  const saved = store.getAccounts()[1];
+  assert.deepEqual([ok, saved.cookies.SESSDATA], [false, 'mock-2']);
+});
+
+test('导入新会话保留备注，不混用旧令牌和旧 Cookie', async () => {
+  const { manager, store } = setup();
+  assert.equal(await manager.importManualCookie('SESSDATA=renewed'), true);
+  const saved = store.getAccounts()[1];
+  assert.deepEqual(saved.cookies, { SESSDATA: 'renewed', DedeUserID: '2' });
+  assert.equal(saved.refreshToken, '');
+  assert.equal(saved.alias, '备注2');
+});
+
+test('全库检测完成时不把旧会话的过期状态套用到新会话', async () => {
+  const { ctx, manager, store } = setup();
+  ctx.GM_xmlhttpRequest = o => o.onload({ responseText: JSON.stringify(loggedOut) });
+  const checking = manager.verifyAllAccounts();
+  await Promise.resolve();
+  manager.upsertAccount({ uid: '2', cookies: { SESSDATA: 'renewed', DedeUserID: '2' } });
+  await checking;
+  const [first, second] = store.getAccounts();
+  assert.equal(first.status, 'expired');
+  assert.equal(second.cookies.SESSDATA, 'renewed');
+  assert.equal(second.status, 'valid');
+});
+
+test('刷新二维码后忽略上一次生成请求的迟到响应', async () => {
+  const { ctx, manager, jobs } = setup();
+  const requests = [], drawn = [];
+  ctx.GM_xmlhttpRequest = o => requests.push(o);
+  const callbacks = {
+    onQrReady: url => drawn.push(url), onStatus() {}, onSuccess: assert.fail, onError: assert.fail,
+  };
+  const first = manager.startQrLogin(callbacks);
+  const second = manager.startQrLogin(callbacks);
+  const reply = url => ({ responseText: JSON.stringify({ code: 0, data: { url, qrcode_key: url } }) });
+  requests[1].onload(reply('new'));
+  await second;
+  requests[0].onload(reply('old'));
+  await first;
+  assert.deepEqual(drawn, ['new']);
+  assert.equal(jobs.size, 1);
+  manager.stopQrLogin();
+  assert.equal(jobs.size, 0);
+});
+
+for (const scenario of ['正常', '缺少凭证', '获取用户信息断网']) {
+  test('A6 · 扫码确认后应有明确结果 / ' + scenario, async () => {
+    const { ctx, manager, tick, jobs } = setup();
+    const outcomes = [];
+    ctx.GM_xmlhttpRequest = o => {
+      const reply = data => o.onload({ responseHeaders: '', responseText: JSON.stringify({ code: 0, data }) });
+      if (o.url.includes('/generate')) reply({ url: 'https://test.invalid', qrcode_key: 'mock' });
+      else if (o.url.includes('/poll')) reply({
+        code: 0, url: 'https://test.invalid/?DedeUserID=3' + (scenario === '缺少凭证' ? '' : '&SESSDATA=mock-3'),
+      });
+      else if (scenario === '获取用户信息断网') o.onerror({ error: '模拟断网' });
+      else reply(nav('3').data);
+    };
+    await manager.startQrLogin({
+      onQrReady() {}, onStatus() {}, onSuccess: () => outcomes.push('成功'), onError: () => outcomes.push('失败'),
+    });
+    await tick();
+    assert.deepEqual(outcomes, [scenario === '正常' ? '成功' : '失败']);
+    assert.equal(jobs.size, 0);
+  });
+}
+
+test('D1 · 切到第二分 P 后不复用第一分 P 的播放地址', async () => {
+  const { ctx, dl, location } = setup();
+  location.search = '?p=2';
+  ctx.window.__INITIAL_STATE__ = {
+    videoData: { bvid: 'BVtest', title: '示例', cid: 111, pages: [{ cid: 111 }, { cid: 222 }] },
+  };
+  ctx.window.__playinfo__ = {
+    data: { cid: 111, dash: { video: [{ id: 80, codecid: 7, baseUrl: 'https://test.invalid/111.m4s' }] } },
+  };
+  dl.getWbiKeys = offline;
+  ctx.fetch = offline;
+  const result = await dl.resolveCurrentVideo();
+  assert.equal(result?.videos.some(v => v.urls.includes('https://test.invalid/111.m4s')) ?? false, false);
+});
+
+test('D2 · 找不到指定番剧分集时不退回第一集', async () => {
+  const { ctx, location, dl } = setup();
+  location.pathname = '/bangumi/play/ep123';
+  ctx.fetch = async () => json({ code: 0, result: { episodes: [{ id: 111, cid: 1234, title: '第一集' }] } });
+  await assert.rejects(dl.extractVideoMeta(), /分集/);
+});
+
+test('内嵌数据与查询接口均缺少目标分 P 时停止解析', async () => {
+  const { ctx, dl, location } = setup();
+  location.search = '?p=2';
+  const videoData = { bvid: 'BVtest', cid: 111, pages: [{ cid: 111 }] };
+  ctx.window.__INITIAL_STATE__ = { videoData };
+  ctx.fetch = async () => json({ code: 0, data: videoData });
+  await assert.rejects(dl.extractVideoMeta(), /P2/);
+});
+
+test('D3 · 番剧无可用流时给出明确错误', async () => {
+  const { ctx, location, dl } = setup();
+  location.pathname = '/bangumi/play/ep123';
+  ctx.fetch = async url => url.includes('/season?')
+    ? json({ code: 0, result: { episodes: [{ id: 123, cid: 222, title: '示例' }] } })
+    : json({ code: -1, message: '模拟取流失败' });
+  await dl.resolveCurrentVideo();
+  assert.ok(dl.resolveError, '无音轨、视频轨及直连文件时不应显示解析成功');
+});
+
+test('D4 · 多段直连响应不能只下载第一段并当作完整文件', async () => {
+  const { ctx, dl } = setup();
+  ctx.window.__INITIAL_STATE__ = { videoData: { bvid: 'BVtest', cid: 111, title: '示例' } };
+  dl.getWbiKeys = async () => ({ imgKey: 'ab'.repeat(16), subKey: 'cd'.repeat(16) });
+  ctx.fetch = async () => json({ code: 0, data: { durl: [
+    { url: 'https://test.invalid/part1.mp4', size: 99 }, { url: 'https://test.invalid/part2.mp4', size: 87 },
+  ] } });
+  assert.equal(await dl.resolveCurrentVideo(), null);
+  assert.ok(dl.resolveError);
+});
+
+test('多段直连不可用时仍允许选择同一分 P 的 DASH 轨道', async () => {
+  const { ctx, dl, location } = setup();
+  location.search = '?p=2';
+  ctx.window.__INITIAL_STATE__ = {
+    videoData: { bvid: 'BVtest', title: '示例', pages: [{ cid: 111 }, { cid: 222, part: '第二集' }] },
+  };
+  ctx.window.__playinfo__ = { data: { cid: '222', dash: {
+    video: [{ id: 80, codecid: 7, baseUrl: 'https://test.invalid/222.m4s' }],
+  } } };
+  dl.getWbiKeys = async () => ({ imgKey: 'ab'.repeat(16), subKey: 'cd'.repeat(16) });
+  ctx.fetch = async () => json({ code: 0, data: { durl: [{ url: 'a' }, { url: 'b' }] } });
+  const data = await dl.resolveCurrentVideo();
+  assert.equal(data.meta.partTitle, '第二集');
+  assert.equal(data.videos[0].urls[0], 'https://test.invalid/222.m4s');
+  assert.equal(data.directMp4, null);
+  location.search = '?p=3';
+  assert.equal(dl.currentData, null);
+});
+
+test('较早发出的解析请求不覆盖新页面的成功结果', async () => {
+  const { dl, location } = setup();
+  const delayed = Promise.withResolvers();
+  dl.extractVideoMeta = async () => ({ title: location.search });
+  dl.fetchPlayStreams = meta => meta.title === '?p=1' ? delayed.promise :
+    { directMp4: dl.singleMp4({ durl: [{ url: 'https://test.invalid/2.mp4' }] }) };
+  const first = dl.resolveCurrentVideo();
+  await Promise.resolve();
+  location.search = '?p=2';
+  const latest = await dl.resolveCurrentVideo();
+  delayed.resolve({ directMp4: { urls: ['https://test.invalid/1.mp4'] } });
+  assert.equal(await first, null);
+  assert.equal(latest.directMp4.urls[0], 'https://test.invalid/2.mp4');
+  assert.equal(dl.currentData, latest);
+  assert.equal(dl.resolveError, '');
+});
+
+test('U1 · 自定义壁纸遮罩调到 0% 时没有 22% 的默认遮罩', () => {
+  const { ctx } = setup();
+  const css = ctx.api.ThemePack.buildCss({
+    ...ctx.api.DEFAULT_SETTINGS, glassPreset: 'custom', glassWallpaperUrl: 'https://test.invalid/bg.jpg',
+    glassWallpaperDim: 0,
+  });
+  assert.ok(css.includes('https://test.invalid/bg.jpg'));
+  assert.equal(/linear-gradient\(rgba\(0, 0, 0, 0\.22\)/.test(css), false, '遮罩设为 0% 但输出仍为 22%');
+});
