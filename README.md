@@ -1,5 +1,7 @@
 # ⚡ BiliPulse · B站全能增强助手
 
+![BiliPulse 多账号面板与播放界面](./docs/promo/banner.png)
+
 **一个零依赖油猴脚本，搞定电脑端 Bilibili 无感多账号秒切 · 16x 自由倍速 · Worker 后台免 FFmpeg 本地合并下载 · 全站圆角毛玻璃美化**
 
 [![GreasyFork Version](https://img.shields.io/greasyfork/v/612439?style=for-the-badge&label=Greasy%20Fork&color=670000)](https://greasyfork.org/zh-CN/scripts/612439)
@@ -15,6 +17,12 @@
 > 如果这个脚本帮你省下了来回切号、找解析站和调主题的时间，欢迎前往 **[GitHub 仓库 Daynight2U/bilipulse-userscript](https://github.com/Daynight2U/bilipulse-userscript)** 点一个 **⭐ Star**，让更多 B 站重度用户发现它！
 
 ---
+
+## 功能图览
+
+[![BiliPulse 多账号、倍速、下载、主题、听视频和破茧探索图览](./docs/promo/overview.jpg)](./docs/promo/README.md)
+
+[查看高清横版与竖版宣传图](./docs/promo/README.md) · 界面使用演示数据
 
 ## 🔥 痛点终结：为什么选择 BiliPulse？
 
