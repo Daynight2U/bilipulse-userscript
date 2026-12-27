@@ -421,11 +421,20 @@
       return { dash, directMp4 };
     },
 
-    downloadBinarySingle(url, onProgress, signal = null) {
+    parseContentLength(headersStr) {
+      if (!headersStr || typeof headersStr !== 'string') return 0;
+      const m = headersStr.match(/content-length:\s*(\d+)/i);
+      const val = m ? Number(m[1]) : 0;
+      return Number.isFinite(val) && val > 0 ? val : 0;
+    },
+
+    downloadBinarySingle(url, onProgress, signal = null, { expectedBytes = 0 } = {}) {
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(new Error('__ABORTED__'));
         const startTs = Date.now();
         let reqHandle = null;
+        let progressTotal = 0;
+        const self = this;
         const onAbort = () => {
           try { reqHandle?.abort?.(); } catch {}
         };
@@ -439,6 +448,7 @@
             Origin: 'https://www.bilibili.com',
           },
           onprogress(e) {
+            if (e.lengthComputable && e.total > 0) progressTotal = e.total;
             const elapsed = Math.max(0.2, (Date.now() - startTs) / 1000);
             const speed = e.loaded / elapsed;
             onProgress?.(e.loaded, e.total || 0, speed);
@@ -446,11 +456,30 @@
           onload(res) {
             signal?.removeEventListener('abort', onAbort);
             if (signal?.aborted) return reject(new Error('__ABORTED__'));
-            if (res.status >= 200 && res.status < 300 && res.response && res.response.byteLength > 0) {
-              resolve(res.response);
-            } else {
-              reject(new Error(`CDN 返回状态 ${res.status}`));
+            const gotBytes = res.response?.byteLength || 0;
+            if (gotBytes <= 0) {
+              return reject(new Error(`CDN 返回空响应或状态 ${res.status}`));
             }
+            // 仅接受完整的 200 响应，或明确覆盖 0..(total-1) 的完整 206 响应
+            if (res.status === 206) {
+              const r = self.parseContentRange(res.responseHeaders);
+              if (!r || r.start !== 0 || r.total <= 0 || r.end !== r.total - 1 || gotBytes !== r.total) {
+                return reject(new Error(`CDN 仅返回部分内容 (${r ? `${r.start}-${r.end}/${r.total}` : 'unknown'})`));
+              }
+            } else if (res.status !== 200) {
+              return reject(new Error(`CDN 返回状态 ${res.status}`));
+            }
+            const cl = self.parseContentLength(res.responseHeaders);
+            if (cl > 0 && gotBytes !== cl) {
+              return reject(new Error(`下载不完整：收到 ${gotBytes} / 期望 ${cl} 字节`));
+            }
+            if (expectedBytes > 0 && gotBytes !== expectedBytes) {
+              return reject(new Error(`下载体积不匹配：收到 ${gotBytes} / 期望 ${expectedBytes} 字节`));
+            }
+            if (cl === 0 && expectedBytes === 0 && progressTotal > 0 && gotBytes < progressTotal) {
+              return reject(new Error(`下载不完整：收到 ${gotBytes} / 期望 ${progressTotal} 字节`));
+            }
+            resolve(res.response);
           },
           onerror() {
             signal?.removeEventListener('abort', onAbort);
@@ -539,10 +568,14 @@
         probe.response.byteLength !== 1 ||
         total <= chunkSize
       ) {
-        if (probe.status === 200 && probe.response && probe.response.byteLength > 0 && (total === 0 || probe.response.byteLength === total)) {
-          return probe.response;
+        if (probe.status === 200 && probe.response && probe.response.byteLength > 0) {
+          const cl = this.parseContentLength(probe.responseHeaders);
+          const gotBytes = probe.response.byteLength;
+          if ((total === 0 || gotBytes === total) && (cl === 0 || gotBytes === cl)) {
+            return probe.response;
+          }
         }
-        return this.downloadBinarySingle(url, onProgress, signal);
+        return this.downloadBinarySingle(url, onProgress, signal, { expectedBytes: total });
       }
 
       const out = new Uint8Array(total);
@@ -571,7 +604,10 @@
               signal
             );
             if (res.status === 200 && res.response && res.response.byteLength === total && new Uint8Array(res.response)[0] === out[0]) {
-              return res.response;
+              const cl = this.parseContentLength(res.responseHeaders);
+              if (cl === 0 || res.response.byteLength === cl) {
+                return res.response;
+              }
             }
             const chunkRange = this.parseContentRange(res.responseHeaders);
             if (

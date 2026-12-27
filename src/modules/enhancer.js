@@ -5,6 +5,7 @@
     styleEl: null,
     CARD_SELECTOR: '.bili-video-card, .feed-card, .bili-feed-card, .video-list-item',
     hasActiveKeywords: false,
+    textObserver: null,
 
     apply() {
       const s = Store.getSettings();
@@ -119,6 +120,64 @@
       if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
         this.applyKeywordFilter(document);
       }
+      this.syncKeywordObserver();
+    },
+
+    getOutermostCard(node) {
+      let cur = node?.nodeType === 1 ? node : node?.parentElement;
+      if (!cur || typeof cur.closest !== 'function') return null;
+      let outermost = null;
+      while (cur) {
+        const hit = cur.closest(this.CARD_SELECTOR);
+        if (!hit) break;
+        outermost = hit;
+        cur = hit.parentElement;
+      }
+      return outermost;
+    },
+
+    syncKeywordObserver() {
+      const shouldObserve =
+        this.hasActiveKeywords &&
+        this.isFilterablePage() &&
+        typeof MutationObserver === 'function' &&
+        typeof document !== 'undefined' &&
+        Boolean(document.body);
+      if (!shouldObserve) {
+        if (this.textObserver) {
+          this.textObserver.disconnect();
+          this.textObserver = null;
+        }
+        return;
+      }
+      if (this.textObserver) return;
+      const dirty = new Set();
+      let pending = false;
+      const flush = () => {
+        pending = false;
+        if (!this.hasActiveKeywords || !this.isFilterablePage()) {
+          dirty.clear();
+          return;
+        }
+        for (const card of dirty) {
+          if (card.isConnected) this.applyKeywordFilter(card);
+        }
+        dirty.clear();
+      };
+      this.textObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          const card = this.getOutermostCard(record.target);
+          if (!card) continue;
+          if (dirty.size < 64) dirty.add(card);
+          else { dirty.clear(); dirty.add(document.body); }
+          if (!pending) {
+            pending = true;
+            const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+            raf(flush);
+          }
+        }
+      });
+      this.textObserver.observe(document.body, { characterData: true, subtree: true });
     },
 
     normalizeKeywords(list) {
@@ -198,15 +257,15 @@
         root.querySelectorAll('[data-bp-kw-hidden="1"]').forEach((el) => {
           el.removeAttribute('data-bp-kw-hidden');
         });
+        this.syncKeywordObserver();
         return { hidden: 0 };
       }
 
-      const cardSet = new Set(Array.from(root.querySelectorAll(cardSelector)));
-      if (typeof root.matches === 'function' && root.matches(cardSelector)) {
-        cardSet.add(root);
-      } else if (typeof root.closest === 'function') {
-        const parentCard = root.closest(cardSelector);
-        if (parentCard) cardSet.add(parentCard);
+      const outerRoot = this.getOutermostCard(root);
+      const scanRoot = outerRoot || root;
+      const cardSet = new Set(Array.from(scanRoot.querySelectorAll(cardSelector)));
+      if (typeof scanRoot.matches === 'function' && scanRoot.matches(cardSelector)) {
+        cardSet.add(scanRoot);
       }
       let hidden = 0;
       for (const card of cardSet) {
@@ -220,6 +279,7 @@
           card.removeAttribute('data-bp-kw-hidden');
         }
       }
+      this.syncKeywordObserver();
       return { hidden };
     },
 

@@ -312,4 +312,49 @@ describe('P · Chromium 播放器最小页面', () => {
     assert.equal(result.innerBadDisplay, 'none');
     assert.notEqual(result.goodDisplay, 'none');
   });
+
+  test('v1.6.2 · 复用卡片直接修改文本节点时自动解除隐藏', async () => {
+    const result = await page.evaluate(async () => {
+      const settingsKey = 'bp_settings_v1';
+      const cur = window.GM_getValue(settingsKey, {});
+      const origFilterable = window.testEnhancer.isFilterablePage;
+      window.testEnhancer.isFilterablePage = () => true;
+      window.GM_setValue(settingsKey, { ...cur, hideHomeCarousel: true, filterKeywords: ['屏蔽词'] });
+      window.testEnhancer.apply();
+
+      const card = document.createElement('div');
+      card.className = 'feed-card';
+      const inner = document.createElement('div');
+      inner.className = 'bili-video-card';
+      const title = document.createElement('div');
+      title.className = 'bili-video-card__info--tit';
+      title.textContent = '包含屏蔽词的标题';
+      inner.append(title);
+      card.append(inner);
+      document.body.append(card);
+
+      try {
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const beforeHidden = card.getAttribute('data-bp-kw-hidden');
+        // 原地修改 Text 节点内容（模拟虚拟列表复用卡片）
+        title.firstChild.nodeValue = '正常的新标题';
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        return {
+          beforeHidden,
+          afterOuterHidden: card.getAttribute('data-bp-kw-hidden'),
+          afterInnerHidden: inner.getAttribute('data-bp-kw-hidden'),
+          afterDisplay: getComputedStyle(card).display,
+        };
+      } finally {
+        card.remove();
+        window.testEnhancer.isFilterablePage = origFilterable;
+        window.GM_setValue(settingsKey, cur);
+        window.testEnhancer.apply();
+      }
+    });
+    assert.equal(result.beforeHidden, '1');
+    assert.equal(result.afterOuterHidden, null);
+    assert.equal(result.afterInnerHidden, null);
+    assert.notEqual(result.afterDisplay, 'none');
+  });
 });

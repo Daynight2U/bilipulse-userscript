@@ -176,6 +176,7 @@
         this.applyRateToMedia(media, this.activeSpeed);
       }
       this.syncNativeRateDisplay(this.activeSpeed);
+      PageEnhancer.syncKeywordObserver?.();
       if (typeof this.onVideoContextChange === 'function') {
         this.onVideoContextChange();
       }
@@ -902,18 +903,25 @@
       new MutationObserver(records => {
         if (player && !player.isConnected) schedule();
         const shouldFilter = PageEnhancer.hasActiveKeywords && PageEnhancer.isFilterablePage();
-        for (const { target, addedNodes } of records) {
-          if (!addedNodes.length) continue;
+        for (const { target, addedNodes, removedNodes } of records) {
+          if (!addedNodes.length && !removedNodes.length) continue;
           const inside = player?.contains(target);
           if (inside && !PageEnhancer.autoCloseLoginModal) continue;
+          if (!inside && shouldFilter && removedNodes.length) {
+            const cardHit = PageEnhancer.getOutermostCard(target);
+            if (cardHit) {
+              if (filterRoots.size < 64) filterRoots.add(cardHit);
+              else { filterRoots.clear(); filterRoots.add(root); }
+              queue();
+            }
+          }
           for (const node of addedNodes) {
             if (!player && contains(node, playerSelector)) schedule();
             if (PageEnhancer.autoCloseLoginModal && contains(node, login)) queue();
             if (inside) continue;
             if (shouldFilter) {
-              const cardHit = node.nodeType === 1 && contains(node, PageEnhancer.CARD_SELECTOR)
-                ? node
-                : target.closest?.(PageEnhancer.CARD_SELECTOR);
+              const cardHit = PageEnhancer.getOutermostCard(target) ||
+                (node.nodeType === 1 && contains(node, PageEnhancer.CARD_SELECTOR) ? node : null);
               if (cardHit) {
                 if (filterRoots.size < 64) filterRoots.add(cardHit);
                 else { filterRoots.clear(); filterRoots.add(root); }

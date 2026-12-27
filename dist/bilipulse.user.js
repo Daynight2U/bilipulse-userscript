@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.6.1
+// @version      1.6.2
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（本地扫码添号永不互踢、静默/保进度切、防误退）、0.1x~16x自由倍速与UP主独立记忆、高清视频与纯音频无损下载（WBI签名+Worker后台fMP4合并+分块续传+流式直写）、5套圆角毛玻璃美化、画中画、自定义快捷键冲突检测、首页/搜索关键词与UP主屏蔽、字幕搜索与听视频。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC downloader with Worker fMP4 muxer & chunked Range resume, glassmorphism themes, PiP, custom hotkeys, keyword/UP filter & subtitle search.
 // @author       Daynight2U
@@ -1785,7 +1785,7 @@
     exportAllConfig() {
       return {
         app: APP_NAME,
-        version: '1.6.1',
+        version: '1.6.2',
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
         videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
@@ -3957,6 +3957,7 @@
         this.applyRateToMedia(media, this.activeSpeed);
       }
       this.syncNativeRateDisplay(this.activeSpeed);
+      PageEnhancer.syncKeywordObserver?.();
       if (typeof this.onVideoContextChange === 'function') {
         this.onVideoContextChange();
       }
@@ -4683,18 +4684,25 @@
       new MutationObserver(records => {
         if (player && !player.isConnected) schedule();
         const shouldFilter = PageEnhancer.hasActiveKeywords && PageEnhancer.isFilterablePage();
-        for (const { target, addedNodes } of records) {
-          if (!addedNodes.length) continue;
+        for (const { target, addedNodes, removedNodes } of records) {
+          if (!addedNodes.length && !removedNodes.length) continue;
           const inside = player?.contains(target);
           if (inside && !PageEnhancer.autoCloseLoginModal) continue;
+          if (!inside && shouldFilter && removedNodes.length) {
+            const cardHit = PageEnhancer.getOutermostCard(target);
+            if (cardHit) {
+              if (filterRoots.size < 64) filterRoots.add(cardHit);
+              else { filterRoots.clear(); filterRoots.add(root); }
+              queue();
+            }
+          }
           for (const node of addedNodes) {
             if (!player && contains(node, playerSelector)) schedule();
             if (PageEnhancer.autoCloseLoginModal && contains(node, login)) queue();
             if (inside) continue;
             if (shouldFilter) {
-              const cardHit = node.nodeType === 1 && contains(node, PageEnhancer.CARD_SELECTOR)
-                ? node
-                : target.closest?.(PageEnhancer.CARD_SELECTOR);
+              const cardHit = PageEnhancer.getOutermostCard(target) ||
+                (node.nodeType === 1 && contains(node, PageEnhancer.CARD_SELECTOR) ? node : null);
               if (cardHit) {
                 if (filterRoots.size < 64) filterRoots.add(cardHit);
                 else { filterRoots.clear(); filterRoots.add(root); }
@@ -5288,11 +5296,20 @@
       return { dash, directMp4 };
     },
 
-    downloadBinarySingle(url, onProgress, signal = null) {
+    parseContentLength(headersStr) {
+      if (!headersStr || typeof headersStr !== 'string') return 0;
+      const m = headersStr.match(/content-length:\s*(\d+)/i);
+      const val = m ? Number(m[1]) : 0;
+      return Number.isFinite(val) && val > 0 ? val : 0;
+    },
+
+    downloadBinarySingle(url, onProgress, signal = null, { expectedBytes = 0 } = {}) {
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(new Error('__ABORTED__'));
         const startTs = Date.now();
         let reqHandle = null;
+        let progressTotal = 0;
+        const self = this;
         const onAbort = () => {
           try { reqHandle?.abort?.(); } catch {}
         };
@@ -5306,6 +5323,7 @@
             Origin: 'https://www.bilibili.com',
           },
           onprogress(e) {
+            if (e.lengthComputable && e.total > 0) progressTotal = e.total;
             const elapsed = Math.max(0.2, (Date.now() - startTs) / 1000);
             const speed = e.loaded / elapsed;
             onProgress?.(e.loaded, e.total || 0, speed);
@@ -5313,11 +5331,30 @@
           onload(res) {
             signal?.removeEventListener('abort', onAbort);
             if (signal?.aborted) return reject(new Error('__ABORTED__'));
-            if (res.status >= 200 && res.status < 300 && res.response && res.response.byteLength > 0) {
-              resolve(res.response);
-            } else {
-              reject(new Error(`CDN 返回状态 ${res.status}`));
+            const gotBytes = res.response?.byteLength || 0;
+            if (gotBytes <= 0) {
+              return reject(new Error(`CDN 返回空响应或状态 ${res.status}`));
             }
+            // 仅接受完整的 200 响应，或明确覆盖 0..(total-1) 的完整 206 响应
+            if (res.status === 206) {
+              const r = self.parseContentRange(res.responseHeaders);
+              if (!r || r.start !== 0 || r.total <= 0 || r.end !== r.total - 1 || gotBytes !== r.total) {
+                return reject(new Error(`CDN 仅返回部分内容 (${r ? `${r.start}-${r.end}/${r.total}` : 'unknown'})`));
+              }
+            } else if (res.status !== 200) {
+              return reject(new Error(`CDN 返回状态 ${res.status}`));
+            }
+            const cl = self.parseContentLength(res.responseHeaders);
+            if (cl > 0 && gotBytes !== cl) {
+              return reject(new Error(`下载不完整：收到 ${gotBytes} / 期望 ${cl} 字节`));
+            }
+            if (expectedBytes > 0 && gotBytes !== expectedBytes) {
+              return reject(new Error(`下载体积不匹配：收到 ${gotBytes} / 期望 ${expectedBytes} 字节`));
+            }
+            if (cl === 0 && expectedBytes === 0 && progressTotal > 0 && gotBytes < progressTotal) {
+              return reject(new Error(`下载不完整：收到 ${gotBytes} / 期望 ${progressTotal} 字节`));
+            }
+            resolve(res.response);
           },
           onerror() {
             signal?.removeEventListener('abort', onAbort);
@@ -5406,10 +5443,14 @@
         probe.response.byteLength !== 1 ||
         total <= chunkSize
       ) {
-        if (probe.status === 200 && probe.response && probe.response.byteLength > 0 && (total === 0 || probe.response.byteLength === total)) {
-          return probe.response;
+        if (probe.status === 200 && probe.response && probe.response.byteLength > 0) {
+          const cl = this.parseContentLength(probe.responseHeaders);
+          const gotBytes = probe.response.byteLength;
+          if ((total === 0 || gotBytes === total) && (cl === 0 || gotBytes === cl)) {
+            return probe.response;
+          }
         }
-        return this.downloadBinarySingle(url, onProgress, signal);
+        return this.downloadBinarySingle(url, onProgress, signal, { expectedBytes: total });
       }
 
       const out = new Uint8Array(total);
@@ -5438,7 +5479,10 @@
               signal
             );
             if (res.status === 200 && res.response && res.response.byteLength === total && new Uint8Array(res.response)[0] === out[0]) {
-              return res.response;
+              const cl = this.parseContentLength(res.responseHeaders);
+              if (cl === 0 || res.response.byteLength === cl) {
+                return res.response;
+              }
             }
             const chunkRange = this.parseContentRange(res.responseHeaders);
             if (
@@ -5888,6 +5932,7 @@
     styleEl: null,
     CARD_SELECTOR: '.bili-video-card, .feed-card, .bili-feed-card, .video-list-item',
     hasActiveKeywords: false,
+    textObserver: null,
 
     apply() {
       const s = Store.getSettings();
@@ -6002,6 +6047,64 @@
       if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
         this.applyKeywordFilter(document);
       }
+      this.syncKeywordObserver();
+    },
+
+    getOutermostCard(node) {
+      let cur = node?.nodeType === 1 ? node : node?.parentElement;
+      if (!cur || typeof cur.closest !== 'function') return null;
+      let outermost = null;
+      while (cur) {
+        const hit = cur.closest(this.CARD_SELECTOR);
+        if (!hit) break;
+        outermost = hit;
+        cur = hit.parentElement;
+      }
+      return outermost;
+    },
+
+    syncKeywordObserver() {
+      const shouldObserve =
+        this.hasActiveKeywords &&
+        this.isFilterablePage() &&
+        typeof MutationObserver === 'function' &&
+        typeof document !== 'undefined' &&
+        Boolean(document.body);
+      if (!shouldObserve) {
+        if (this.textObserver) {
+          this.textObserver.disconnect();
+          this.textObserver = null;
+        }
+        return;
+      }
+      if (this.textObserver) return;
+      const dirty = new Set();
+      let pending = false;
+      const flush = () => {
+        pending = false;
+        if (!this.hasActiveKeywords || !this.isFilterablePage()) {
+          dirty.clear();
+          return;
+        }
+        for (const card of dirty) {
+          if (card.isConnected) this.applyKeywordFilter(card);
+        }
+        dirty.clear();
+      };
+      this.textObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          const card = this.getOutermostCard(record.target);
+          if (!card) continue;
+          if (dirty.size < 64) dirty.add(card);
+          else { dirty.clear(); dirty.add(document.body); }
+          if (!pending) {
+            pending = true;
+            const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+            raf(flush);
+          }
+        }
+      });
+      this.textObserver.observe(document.body, { characterData: true, subtree: true });
     },
 
     normalizeKeywords(list) {
@@ -6081,15 +6184,15 @@
         root.querySelectorAll('[data-bp-kw-hidden="1"]').forEach((el) => {
           el.removeAttribute('data-bp-kw-hidden');
         });
+        this.syncKeywordObserver();
         return { hidden: 0 };
       }
 
-      const cardSet = new Set(Array.from(root.querySelectorAll(cardSelector)));
-      if (typeof root.matches === 'function' && root.matches(cardSelector)) {
-        cardSet.add(root);
-      } else if (typeof root.closest === 'function') {
-        const parentCard = root.closest(cardSelector);
-        if (parentCard) cardSet.add(parentCard);
+      const outerRoot = this.getOutermostCard(root);
+      const scanRoot = outerRoot || root;
+      const cardSet = new Set(Array.from(scanRoot.querySelectorAll(cardSelector)));
+      if (typeof scanRoot.matches === 'function' && scanRoot.matches(cardSelector)) {
+        cardSet.add(scanRoot);
       }
       let hidden = 0;
       for (const card of cardSet) {
@@ -6103,6 +6206,7 @@
           card.removeAttribute('data-bp-kw-hidden');
         }
       }
+      this.syncKeywordObserver();
       return { hidden };
     },
 

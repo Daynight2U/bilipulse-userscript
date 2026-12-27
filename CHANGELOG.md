@@ -2,6 +2,12 @@
 
 All notable changes to **BiliPulse** are documented in this file.
 
+## [1.6.2] - 2026-12-27
+
+### Fixed
+- **Full-File Download Integrity Validation (`MediaDownloader.downloadBinarySingle`)**: Strictly accepts only complete `200` responses or full-span `206` responses (`0..total-1/total`), validates response `byteLength` against `Content-Length`, `expectedBytes`, and computable progress total, and passes `{ expectedBytes: total }` on `downloadChunkedSingle` fallback so truncated responses are always rejected and retried/failed over.
+- **Reused Video Card Keyword Re-Filtering (`PageEnhancer`)**: Added `getOutermostCard()` so filtering always reconciles outer `.feed-card` and inner `.bili-video-card` hide flags together, added an on-demand `{ characterData: true, subtree: true }` observer active only on filterable pages when keywords exist (zero overhead on `/video/` pages), and handled `removedNodes` inside reused cards.
+
 ## [1.6.1] - 2026-12-27
 
 ### Fixed

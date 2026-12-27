@@ -595,7 +595,7 @@ test('画中画 · togglePictureInPicture 支持进入/退出并同步倍速', a
   assert.equal(pipExited, true);
 });
 
-test('配置导入导出 · v1.6.1 新字段完整往返', () => {
+test('配置导入导出 · v1.6.2 新字段完整往返', () => {
   const { store } = setup();
   store.saveSettings({
     chunkedDownload: false,
@@ -605,7 +605,7 @@ test('配置导入导出 · v1.6.1 新字段完整往返', () => {
     filterKeywords: ['剧透', 'up:营销号'],
   });
   const exported = store.exportAllConfig();
-  assert.equal(exported.version, '1.6.1');
+  assert.equal(exported.version, '1.6.2');
   assert.equal(exported.settings.hotkeys.togglePip, 'Alt+KeyO');
   assert.deepEqual(exported.settings.filterKeywords, ['剧透', 'up:营销号']);
   assert.equal(exported.settings.chunkedDownload, false);
@@ -796,4 +796,80 @@ test('v1.6.1 · 听视频自动续播失败后不再无限重试，且切分 P �
   };
   pe.stopListening(false, { preserveSleep: true });
   assert.equal(pe.listenSleepEndAt, endAt);
+});
+
+test('v1.6.2 · 整文件下载与分块回退均拒绝残缺响应或部分 206', async () => {
+  const { ctx, dl } = setup();
+  // 1) 200 但 Content-Length: 10 实际只返回 2 字节
+  ctx.GM_xmlhttpRequest = (opts) => {
+    opts.onload({ status: 200, response: new Uint8Array([1, 2]).buffer, responseHeaders: 'Content-Length: 10\r\n' });
+    return { abort() {} };
+  };
+  await assert.rejects(() => dl.downloadBinarySingle('https://cdn.test/trunc.m4s'), /下载不完整/);
+
+  // 2) 部分 206（非 0..total-1）
+  ctx.GM_xmlhttpRequest = (opts) => {
+    opts.onload({ status: 206, response: new Uint8Array([1, 2]).buffer, responseHeaders: 'Content-Range: bytes 0-1/10\r\n' });
+    return { abort() {} };
+  };
+  await assert.rejects(() => dl.downloadBinarySingle('https://cdn.test/part.m4s'), /仅返回部分内容/);
+
+  // 3) 分块探测得知 total=10 (<= chunkSize)，回退整文件无 Content-Length 但只返回 2 字节
+  ctx.GM_xmlhttpRequest = (opts) => {
+    if (opts.headers?.Range === 'bytes=0-0') {
+      opts.onload({ status: 206, response: new Uint8Array([1]).buffer, responseHeaders: 'Content-Range: bytes 0-0/10\r\n' });
+    } else {
+      opts.onload({ status: 200, response: new Uint8Array([1, 2]).buffer, responseHeaders: '' });
+    }
+    return { abort() {} };
+  };
+  await assert.rejects(() => dl.downloadChunkedSingle('https://cdn.test/fb.m4s', null, null, { chunkSize: 1024 }), /下载体积不匹配/);
+
+  // 4) 正常完整 200 匹配 Content-Length 应成功
+  ctx.GM_xmlhttpRequest = (opts) => {
+    opts.onload({ status: 200, response: new Uint8Array(10).fill(7).buffer, responseHeaders: 'Content-Length: 10\r\n' });
+    return { abort() {} };
+  };
+  const ok = await dl.downloadBinarySingle('https://cdn.test/ok.m4s');
+  assert.equal(ok.byteLength, 10);
+});
+
+test('v1.6.2 · 嵌套复用卡片文本变更后同时清除外层与内层隐藏标记', () => {
+  const { ctx, store } = setup();
+  const pe = ctx.api.PageEnhancer;
+  store.saveSettings({ filterKeywords: ['屏蔽词'] });
+
+  const makeEl = (selMatch, parent = null) => {
+    const attrs = new Map();
+    const el = {
+      textContent: '包含屏蔽词的视频',
+      parentElement: parent,
+      matches: (sel) => sel.includes(selMatch),
+      closest(sel) {
+        if (this.matches(sel)) return this;
+        return this.parentElement ? this.parentElement.closest(sel) : null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getAttribute: (k) => attrs.get(k) ?? null,
+      setAttribute: (k, v) => attrs.set(k, v),
+      removeAttribute: (k) => attrs.delete(k),
+    };
+    return el;
+  };
+  const outer = makeEl('.feed-card', null);
+  const inner = makeEl('.bili-video-card', outer);
+  outer.querySelectorAll = () => [inner];
+
+  // 先标记为隐藏
+  assert.equal(pe.applyKeywordFilter(inner, { force: true }).hidden, 2);
+  assert.equal(outer.getAttribute('data-bp-kw-hidden'), '1');
+  assert.equal(inner.getAttribute('data-bp-kw-hidden'), '1');
+
+  // 复用卡片改为正常标题，仅从内层节点触发重新过滤也必须连同外层一起解除隐藏
+  outer.textContent = '正常的教程视频';
+  inner.textContent = '正常的教程视频';
+  assert.equal(pe.applyKeywordFilter(inner, { force: true }).hidden, 0);
+  assert.equal(outer.getAttribute('data-bp-kw-hidden'), null);
+  assert.equal(inner.getAttribute('data-bp-kw-hidden'), null);
 });
