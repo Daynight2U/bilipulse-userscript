@@ -95,8 +95,9 @@
 
     getEffectivePreset(s, now = new Date()) {
       if (s?.glassAutoNight) {
-        const h = now.getHours();
-        if (h >= 22 || h < 7) return 'midnight';
+        const { glassNightStart: start = DEFAULT_SETTINGS.glassNightStart, glassNightEnd: end = DEFAULT_SETTINGS.glassNightEnd } = s;
+        const time = now.toTimeString().slice(0, 5);
+        if (start <= end ? time >= start && time < end : time >= start || time < end) return 'midnight';
       }
       return s?.glassPreset || DEFAULT_SETTINGS.glassPreset;
     },
@@ -752,8 +753,25 @@
       return css.replace(/^\s*(?:-webkit-)?backdrop-filter\s*:[^;]+;\s*$/gim, '');
     },
 
+    nightTimer: null,
+    scheduleNightSwitch(s) {
+      clearTimeout(this.nightTimer);
+      this.nightTimer = null;
+      if (!s.glassEnabled || !s.glassAutoNight || this.isDisabledOnHost(s) || s.glassNightStart === s.glassNightEnd) return;
+      const now = new Date();
+      const delays = [s.glassNightStart, s.glassNightEnd].map(time => {
+        const [hour, minute] = time.split(':').map(Number);
+        const next = new Date(now);
+        next.setHours(hour, minute, 0, 0);
+        if (next <= now) next.setDate(next.getDate() + 1);
+        return next - now;
+      });
+      this.nightTimer = setTimeout(() => this.apply(), Math.min(...delays));
+    },
+
     apply() {
       const s = Store.getSettings();
+      this.scheduleNightSwitch(s);
       if (!s.glassEnabled || this.isDisabledOnHost(s)) {
         if (this.styleEl) this.styleEl.textContent = '';
         if (this.bgEl) this.bgEl.remove(), (this.bgEl = null);

@@ -595,18 +595,19 @@ test('画中画 · togglePictureInPicture 支持进入/退出并同步倍速', a
   assert.equal(pipExited, true);
 });
 
-test('配置导入导出 · v1.7.0 新字段完整往返', () => {
+test('配置导入导出 · 新字段完整往返', () => {
   const { store } = setup();
   store.saveSettings({
     chunkedDownload: false,
     useWorkerMux: false,
     preferStreamSave: true,
     wheelVolumeFullOnly: false,
+    glassNightStart: '19:45', glassNightEnd: '05:15', hidePillFullscreen: false,
     hotkeys: { ...store.getSettings().hotkeys, togglePip: 'Alt+KeyO' },
     filterKeywords: ['剧透', 'up:营销号'],
   });
   const exported = store.exportAllConfig();
-  assert.equal(exported.version, '1.7.0');
+  assert.equal(exported.version, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   assert.equal(exported.settings.wheelVolumeFullOnly, false);
   assert.equal(exported.settings.hotkeys.togglePip, 'Alt+KeyO');
   assert.deepEqual(exported.settings.filterKeywords, ['剧透', 'up:营销号']);
@@ -614,7 +615,8 @@ test('配置导入导出 · v1.7.0 新字段完整往返', () => {
   assert.equal(exported.settings.useWorkerMux, false);
   assert.equal(exported.settings.preferStreamSave, true);
 
-  store.saveSettings({ filterKeywords: [], chunkedDownload: true, preferStreamSave: false });
+  store.saveSettings({ filterKeywords: [], chunkedDownload: true, preferStreamSave: false,
+    glassNightStart: '22:00', glassNightEnd: '07:00', hidePillFullscreen: true });
   const res = store.importAllConfig(JSON.stringify(exported));
   assert.equal(res.ok, true);
   const restored = store.getSettings();
@@ -623,6 +625,9 @@ test('配置导入导出 · v1.7.0 新字段完整往返', () => {
   assert.equal(restored.chunkedDownload, false);
   assert.equal(restored.useWorkerMux, false);
   assert.equal(restored.preferStreamSave, true);
+  assert.equal(restored.glassNightStart, '19:45');
+  assert.equal(restored.glassNightEnd, '05:15');
+  assert.equal(restored.hidePillFullscreen, false);
 });
 
 test('v1.6.1 · 首页隐藏轮播样式不覆盖关键词过滤隐藏且支持增量过滤', () => {
@@ -1050,4 +1055,24 @@ test('v1.7.0 · 批量下载中途取消后立即停止且不拉取后续分集'
   assert.equal(dl.batch.itemStates.c1.status, 'cancelled');
   assert.equal(dl.batch.itemStates.c2.status, 'cancelled');
   assert.equal(dl.batch.running, false);
+});
+
+test('定时主题 · 同日、跨日、首尾分钟、等时暂停和异常配置', () => {
+  const { ctx, store } = setup();
+  const theme = ctx.api.ThemePack;
+  const preset = (h, m) => theme.getEffectivePreset(store.getSettings(), new Date(2026, 1, 2, h, m));
+  store.saveSettings({ glassPreset: 'sakura', glassAutoNight: true, glassNightStart: '20:35', glassNightEnd: '06:15' });
+  assert.equal(preset(20, 34), 'sakura');
+  assert.equal(preset(20, 35), 'midnight');
+  assert.equal(preset(0, 0), 'midnight');
+  assert.equal(preset(6, 15), 'sakura');
+  store.saveSettings({ glassNightStart: '05:30' });
+  assert.equal(preset(5, 30), 'midnight');
+  assert.equal(preset(7, 0), 'sakura');
+  store.saveSettings({ glassNightStart: '06:15' });
+  assert.equal(preset(6, 15), 'sakura');
+  store.saveSettings({ glassNightStart: '24:00', glassNightEnd: '07:60', hidePillFullscreen: 'false' });
+  assert.equal(store.getSettings().glassNightStart, '22:00');
+  assert.equal(store.getSettings().glassNightEnd, '07:00');
+  assert.equal(store.getSettings().hidePillFullscreen, true);
 });

@@ -23,6 +23,12 @@
       if (!['minimal', 'balanced', 'rich'].includes(merged.glassPerfTier)) {
         merged.glassPerfTier = DEFAULT_SETTINGS.glassPerfTier;
       }
+      for (const key of ['glassNightStart', 'glassNightEnd']) {
+        if (typeof merged[key] !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(merged[key])) {
+          merged[key] = DEFAULT_SETTINGS[key];
+        }
+      }
+      if (typeof merged.hidePillFullscreen !== 'boolean') merged.hidePillFullscreen = DEFAULT_SETTINGS.hidePillFullscreen;
       return merged;
     },
 
@@ -114,7 +120,7 @@
     exportAllConfig() {
       return {
         app: APP_NAME,
-        version: '1.7.0',
+        version: '1.7.1',
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
         videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},

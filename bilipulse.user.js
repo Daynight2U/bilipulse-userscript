@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.7.0
+// @version      1.7.1
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（本地扫码添号永不互踢、静默/保进度切、防误退）、0.1x~16x自由倍速与UP主独立记忆、高清视频与纯音频无损下载（WBI签名+Worker后台fMP4合并+分块续传+流式直写）、5套圆角毛玻璃美化、画中画、自定义快捷键冲突检测、首页/搜索关键词与UP主屏蔽、字幕搜索与听视频。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC downloader with Worker fMP4 muxer & chunked Range resume, glassmorphism themes, PiP, custom hotkeys, keyword/UP filter & subtitle search.
 // @author       Daynight2U
@@ -129,6 +129,7 @@
     autoCloseLoginModal: false,
     autoDockPill: false,
     pillHidden: false,
+    hidePillFullscreen: true,
 
     // 下载引擎设置
     chunkedDownload: true, // 大文件 (>=24MB) 自动分块 Range 下载并支持单块重试续传
@@ -143,7 +144,9 @@
     glassEnabled: true,
     glassPreset: 'midnight', // 'sakura' | 'midnight' | 'glacier' | 'sunset' | 'custom'
     glassPerfTier: 'rich', // 'minimal' (极简无模糊) | 'balanced' (均衡轻模糊) | 'rich' (精致完整)
-    glassAutoNight: false, // 22:00~07:00 夜间自动切极夜主题
+    glassAutoNight: false,
+    glassNightStart: '22:00',
+    glassNightEnd: '07:00',
     glassDisabledHosts: [], // 单独禁用美化的 B 站子域列表，如 ['live.bilibili.com']
     glassDarkTone: false, // 自定义壁纸模式下选用深色或亮色毛玻璃卡片
     glassRadius: 14, // 全局圆角 (8 ~ 24 px)
@@ -1695,6 +1698,12 @@
       if (!['minimal', 'balanced', 'rich'].includes(merged.glassPerfTier)) {
         merged.glassPerfTier = DEFAULT_SETTINGS.glassPerfTier;
       }
+      for (const key of ['glassNightStart', 'glassNightEnd']) {
+        if (typeof merged[key] !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(merged[key])) {
+          merged[key] = DEFAULT_SETTINGS[key];
+        }
+      }
+      if (typeof merged.hidePillFullscreen !== 'boolean') merged.hidePillFullscreen = DEFAULT_SETTINGS.hidePillFullscreen;
       return merged;
     },
 
@@ -1786,7 +1795,7 @@
     exportAllConfig() {
       return {
         app: APP_NAME,
-        version: '1.7.0',
+        version: '1.7.1',
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
         videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
@@ -2242,8 +2251,9 @@
 
     getEffectivePreset(s, now = new Date()) {
       if (s?.glassAutoNight) {
-        const h = now.getHours();
-        if (h >= 22 || h < 7) return 'midnight';
+        const { glassNightStart: start = DEFAULT_SETTINGS.glassNightStart, glassNightEnd: end = DEFAULT_SETTINGS.glassNightEnd } = s;
+        const time = now.toTimeString().slice(0, 5);
+        if (start <= end ? time >= start && time < end : time >= start || time < end) return 'midnight';
       }
       return s?.glassPreset || DEFAULT_SETTINGS.glassPreset;
     },
@@ -2899,8 +2909,25 @@
       return css.replace(/^\s*(?:-webkit-)?backdrop-filter\s*:[^;]+;\s*$/gim, '');
     },
 
+    nightTimer: null,
+    scheduleNightSwitch(s) {
+      clearTimeout(this.nightTimer);
+      this.nightTimer = null;
+      if (!s.glassEnabled || !s.glassAutoNight || this.isDisabledOnHost(s) || s.glassNightStart === s.glassNightEnd) return;
+      const now = new Date();
+      const delays = [s.glassNightStart, s.glassNightEnd].map(time => {
+        const [hour, minute] = time.split(':').map(Number);
+        const next = new Date(now);
+        next.setHours(hour, minute, 0, 0);
+        if (next <= now) next.setDate(next.getDate() + 1);
+        return next - now;
+      });
+      this.nightTimer = setTimeout(() => this.apply(), Math.min(...delays));
+    },
+
     apply() {
       const s = Store.getSettings();
+      this.scheduleNightSwitch(s);
       if (!s.glassEnabled || this.isDisabledOnHost(s)) {
         if (this.styleEl) this.styleEl.textContent = '';
         if (this.bgEl) this.bgEl.remove(), (this.bgEl = null);
@@ -4639,7 +4666,12 @@
         if (next !== player) {
           local.disconnect();
           player = next;
-          if (player) local.observe(player, { childList: true, subtree: true });
+          screenObserver.disconnect();
+          if (player) {
+            local.observe(player, { childList: true, subtree: true });
+            screenObserver.observe(player, { attributes: true, attributeFilter: ['data-screen'] });
+          }
+          UIManager.syncPillVisibility();
         }
         if (player || this.listenLayout || this.nativeMenuBinding || location.href !== this.lastUrl) {
           this.tickAttach();
@@ -4650,10 +4682,12 @@
         if (!frame) frame = requestAnimationFrame(refresh);
       };
       this.schedulePlayerRefresh = schedule;
+      const screenObserver = new MutationObserver(() => UIManager.syncPillVisibility());
       const local = new MutationObserver(records => {
         if (frame || document.hidden) return;
         for (const record of records) {
-          if (record.target.matches('.bpx-player-ctrl-playbackrate-menu') ||
+          if ((player.id === 'bilibili-player' && [...record.addedNodes].some(node => contains(node, '.bpx-player-container'))) ||
+              record.target.matches('.bpx-player-ctrl-playbackrate-menu') ||
               [...record.addedNodes, ...record.removedNodes].some(node => contains(node, controls))) {
             schedule();
             break;
@@ -4710,7 +4744,7 @@
             }
           }
           for (const node of addedNodes) {
-            if (!player && contains(node, playerSelector)) schedule();
+            if ((!player || (!inside && player.id === 'bilibili-player')) && contains(node, playerSelector)) schedule();
             if (PageEnhancer.autoCloseLoginModal && contains(node, login)) queue();
             if (inside) continue;
             if (shouldFilter) {
@@ -8069,7 +8103,9 @@
         if (this.host && this.host.parentNode !== targetParent) {
           targetParent.appendChild(this.host);
         }
+        this.syncPillVisibility();
       };
+      syncFullscreenMount();
       document.addEventListener('fullscreenchange', syncFullscreenMount);
       document.addEventListener('webkitfullscreenchange', syncFullscreenMount);
 
@@ -8354,6 +8390,11 @@
       }
     },
 
+    syncPillVisibility(settings = Store.getSettings()) {
+      const hidden = settings.pillHidden || (settings.hidePillFullscreen && PlayerEngine.isFullscreenMode());
+      this.shadow?.getElementById('bp-pill')?.classList.toggle('hidden', Boolean(hidden));
+    },
+
     updatePill() {
       if (!this.shadow) return;
       const settings = Store.getSettings();
@@ -8363,7 +8404,7 @@
       const countEl = this.shadow.getElementById('bp-pill-count');
 
       pill.classList.toggle('docked', Boolean(settings.autoDockPill));
-      pill.classList.toggle('hidden', Boolean(settings.pillHidden));
+      this.syncPillVisibility(settings);
 
       const accounts = Store.getAccounts();
       const activeUid = Store.getActiveUid();
@@ -9445,14 +9486,21 @@
           </div>
           <div class="bp-toggle-row">
             <div>
-              <div class="bp-toggle-label">🌙 夜间自动切极夜 (22:00–07:00)</div>
-              <div class="bp-toggle-desc">夜间时段自动切换为护眼极夜液态主题</div>
+              <div class="bp-toggle-label">🌙 定时切换极夜液态</div>
+              <div class="bp-toggle-desc">按本地时间切换，结束后恢复上方所选主题。建议先选浅色主题。</div>
             </div>
             <label class="bp-switch">
               <input type="checkbox" id="bp-g-autonight" ${s.glassAutoNight ? 'checked' : ''} />
               <span class="bp-switch-slider"></span>
             </label>
           </div>
+          <div class="bp-row" style="gap:8px;margin:8px 0;">
+            <label for="bp-night-start">开始</label>
+            <input type="time" class="bp-input" style="width:112px;color-scheme:dark" id="bp-night-start" value="${s.glassNightStart}" required />
+            <label for="bp-night-end">结束</label>
+            <input type="time" class="bp-input" style="width:112px;color-scheme:dark" id="bp-night-end" value="${s.glassNightEnd}" required />
+          </div>
+          <div class="bp-muted" id="bp-night-note" aria-live="polite"></div>
           <div class="bp-toggle-row">
             <div>
               <div class="bp-toggle-label">⚡ 渲染性能档位</div>
@@ -9497,6 +9545,9 @@
         Store.saveSettings({
           glassEnabled: true,
           glassPreset: DEFAULT_SETTINGS.glassPreset,
+          glassAutoNight: DEFAULT_SETTINGS.glassAutoNight,
+          glassNightStart: DEFAULT_SETTINGS.glassNightStart,
+          glassNightEnd: DEFAULT_SETTINGS.glassNightEnd,
           glassDarkTone: false,
           glassRadius: 14,
           glassBlur: 20,
@@ -9533,6 +9584,25 @@
         Store.saveSettings({ glassPlayerGlow: e.target.checked });
         ThemePack.apply();
       });
+      const start = body.querySelector('#bp-night-start');
+      const end = body.querySelector('#bp-night-end');
+      const updateNote = () => {
+        body.querySelector('#bp-night-note').textContent = start.value === end.value
+          ? '起止时间相同，暂停自动切换。'
+          : start.value > end.value ? '次日结束' : '当天结束';
+      };
+      updateNote();
+      for (const field of [start, end]) {
+        field.addEventListener('change', () => {
+          if (!field.validity.valid || !field.value) {
+            const saved = Store.getSettings();
+            field.value = field === start ? saved.glassNightStart : saved.glassNightEnd;
+          }
+          updateNote();
+          Store.saveSettings({ glassNightStart: start.value, glassNightEnd: end.value });
+          ThemePack.apply();
+        });
+      }
       body.querySelector('#bp-g-autonight')?.addEventListener('change', (e) => {
         Store.saveSettings({ glassAutoNight: e.target.checked });
         ThemePack.apply();
@@ -10019,6 +10089,7 @@
               <option value="off" ${!s.wheelVolume ? 'selected' : ''}>关闭</option>
             </select>
           </div>
+          ${toggleRow('bp-set-hide-fullscreen', '全屏时隐藏悬浮胶囊', '支持全屏和网页全屏，退出后恢复原设置', s.hidePillFullscreen)}
           ${toggleRow('bp-set-dock', '🧲 悬浮胶囊闲置半透明贴边', '减少对屏幕右侧内容的视觉占用', s.autoDockPill)}
         </div>
 
@@ -10122,6 +10193,7 @@
         else if (val === 'always') Store.saveSettings({ wheelVolume: true, wheelVolumeFullOnly: false });
         else Store.saveSettings({ wheelVolume: false });
       });
+      bindToggle('bp-set-hide-fullscreen', 'hidePillFullscreen', () => this.syncPillVisibility());
       bindToggle('bp-set-dock', 'autoDockPill', () => this.updatePill());
 
       body.querySelector('#bp-cfg-export')?.addEventListener('click', () => {
@@ -10236,6 +10308,9 @@
   function bootstrap() {
     PageEnhancer.apply();
     ThemePack.apply();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && ThemePack.nightTimer !== null) ThemePack.apply();
+    });
     UIManager.init();
     UIManager.syncPanelTheme();
 

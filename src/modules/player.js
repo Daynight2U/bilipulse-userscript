@@ -857,7 +857,12 @@
         if (next !== player) {
           local.disconnect();
           player = next;
-          if (player) local.observe(player, { childList: true, subtree: true });
+          screenObserver.disconnect();
+          if (player) {
+            local.observe(player, { childList: true, subtree: true });
+            screenObserver.observe(player, { attributes: true, attributeFilter: ['data-screen'] });
+          }
+          UIManager.syncPillVisibility();
         }
         if (player || this.listenLayout || this.nativeMenuBinding || location.href !== this.lastUrl) {
           this.tickAttach();
@@ -868,10 +873,12 @@
         if (!frame) frame = requestAnimationFrame(refresh);
       };
       this.schedulePlayerRefresh = schedule;
+      const screenObserver = new MutationObserver(() => UIManager.syncPillVisibility());
       const local = new MutationObserver(records => {
         if (frame || document.hidden) return;
         for (const record of records) {
-          if (record.target.matches('.bpx-player-ctrl-playbackrate-menu') ||
+          if ((player.id === 'bilibili-player' && [...record.addedNodes].some(node => contains(node, '.bpx-player-container'))) ||
+              record.target.matches('.bpx-player-ctrl-playbackrate-menu') ||
               [...record.addedNodes, ...record.removedNodes].some(node => contains(node, controls))) {
             schedule();
             break;
@@ -928,7 +935,7 @@
             }
           }
           for (const node of addedNodes) {
-            if (!player && contains(node, playerSelector)) schedule();
+            if ((!player || (!inside && player.id === 'bilibili-player')) && contains(node, playerSelector)) schedule();
             if (PageEnhancer.autoCloseLoginModal && contains(node, login)) queue();
             if (inside) continue;
             if (shouldFilter) {

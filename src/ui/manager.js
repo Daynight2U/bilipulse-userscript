@@ -30,7 +30,9 @@
         if (this.host && this.host.parentNode !== targetParent) {
           targetParent.appendChild(this.host);
         }
+        this.syncPillVisibility();
       };
+      syncFullscreenMount();
       document.addEventListener('fullscreenchange', syncFullscreenMount);
       document.addEventListener('webkitfullscreenchange', syncFullscreenMount);
 
@@ -315,6 +317,11 @@
       }
     },
 
+    syncPillVisibility(settings = Store.getSettings()) {
+      const hidden = settings.pillHidden || (settings.hidePillFullscreen && PlayerEngine.isFullscreenMode());
+      this.shadow?.getElementById('bp-pill')?.classList.toggle('hidden', Boolean(hidden));
+    },
+
     updatePill() {
       if (!this.shadow) return;
       const settings = Store.getSettings();
@@ -324,7 +331,7 @@
       const countEl = this.shadow.getElementById('bp-pill-count');
 
       pill.classList.toggle('docked', Boolean(settings.autoDockPill));
-      pill.classList.toggle('hidden', Boolean(settings.pillHidden));
+      this.syncPillVisibility(settings);
 
       const accounts = Store.getAccounts();
       const activeUid = Store.getActiveUid();
@@ -1406,14 +1413,21 @@
           </div>
           <div class="bp-toggle-row">
             <div>
-              <div class="bp-toggle-label">🌙 夜间自动切极夜 (22:00–07:00)</div>
-              <div class="bp-toggle-desc">夜间时段自动切换为护眼极夜液态主题</div>
+              <div class="bp-toggle-label">🌙 定时切换极夜液态</div>
+              <div class="bp-toggle-desc">按本地时间切换，结束后恢复上方所选主题。建议先选浅色主题。</div>
             </div>
             <label class="bp-switch">
               <input type="checkbox" id="bp-g-autonight" ${s.glassAutoNight ? 'checked' : ''} />
               <span class="bp-switch-slider"></span>
             </label>
           </div>
+          <div class="bp-row" style="gap:8px;margin:8px 0;">
+            <label for="bp-night-start">开始</label>
+            <input type="time" class="bp-input" style="width:112px;color-scheme:dark" id="bp-night-start" value="${s.glassNightStart}" required />
+            <label for="bp-night-end">结束</label>
+            <input type="time" class="bp-input" style="width:112px;color-scheme:dark" id="bp-night-end" value="${s.glassNightEnd}" required />
+          </div>
+          <div class="bp-muted" id="bp-night-note" aria-live="polite"></div>
           <div class="bp-toggle-row">
             <div>
               <div class="bp-toggle-label">⚡ 渲染性能档位</div>
@@ -1458,6 +1472,9 @@
         Store.saveSettings({
           glassEnabled: true,
           glassPreset: DEFAULT_SETTINGS.glassPreset,
+          glassAutoNight: DEFAULT_SETTINGS.glassAutoNight,
+          glassNightStart: DEFAULT_SETTINGS.glassNightStart,
+          glassNightEnd: DEFAULT_SETTINGS.glassNightEnd,
           glassDarkTone: false,
           glassRadius: 14,
           glassBlur: 20,
@@ -1494,6 +1511,25 @@
         Store.saveSettings({ glassPlayerGlow: e.target.checked });
         ThemePack.apply();
       });
+      const start = body.querySelector('#bp-night-start');
+      const end = body.querySelector('#bp-night-end');
+      const updateNote = () => {
+        body.querySelector('#bp-night-note').textContent = start.value === end.value
+          ? '起止时间相同，暂停自动切换。'
+          : start.value > end.value ? '次日结束' : '当天结束';
+      };
+      updateNote();
+      for (const field of [start, end]) {
+        field.addEventListener('change', () => {
+          if (!field.validity.valid || !field.value) {
+            const saved = Store.getSettings();
+            field.value = field === start ? saved.glassNightStart : saved.glassNightEnd;
+          }
+          updateNote();
+          Store.saveSettings({ glassNightStart: start.value, glassNightEnd: end.value });
+          ThemePack.apply();
+        });
+      }
       body.querySelector('#bp-g-autonight')?.addEventListener('change', (e) => {
         Store.saveSettings({ glassAutoNight: e.target.checked });
         ThemePack.apply();
@@ -1980,6 +2016,7 @@
               <option value="off" ${!s.wheelVolume ? 'selected' : ''}>关闭</option>
             </select>
           </div>
+          ${toggleRow('bp-set-hide-fullscreen', '全屏时隐藏悬浮胶囊', '支持全屏和网页全屏，退出后恢复原设置', s.hidePillFullscreen)}
           ${toggleRow('bp-set-dock', '🧲 悬浮胶囊闲置半透明贴边', '减少对屏幕右侧内容的视觉占用', s.autoDockPill)}
         </div>
 
@@ -2083,6 +2120,7 @@
         else if (val === 'always') Store.saveSettings({ wheelVolume: true, wheelVolumeFullOnly: false });
         else Store.saveSettings({ wheelVolume: false });
       });
+      bindToggle('bp-set-hide-fullscreen', 'hidePillFullscreen', () => this.syncPillVisibility());
       bindToggle('bp-set-dock', 'autoDockPill', () => this.updatePill());
 
       body.querySelector('#bp-cfg-export')?.addEventListener('click', () => {

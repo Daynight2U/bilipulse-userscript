@@ -33,7 +33,7 @@ describe('P · Chromium 播放器最小页面', () => {
       const label = document.querySelector('.bpx-player-ctrl-playbackrate-result');
       new MutationObserver(ms => { labelChanges += ms.length; }).observe(label, { childList: true });
     });
-    await page.addScriptTag({ content: source.replace('    bootstrap();', '    window.testDownloader = MediaDownloader; window.testEnhancer = PageEnhancer; bootstrap();') });
+    await page.addScriptTag({ content: source.replace('    bootstrap();', '    window.testDownloader = MediaDownloader; window.testEnhancer = PageEnhancer; Object.assign(window, { UIManager, Store, ThemePack }); bootstrap();') });
     await page.waitForSelector('[data-bp-custom]', { state: 'attached', timeout: 5000 });
     await page.waitForTimeout(250);
   });
@@ -251,12 +251,14 @@ describe('P · Chromium 播放器最小页面', () => {
       outer.innerHTML = '<div style="background:black"><div class="bpx-player-container" style="height:225px"><div class="bpx-player-video-area"></div></div></div>';
       document.body.append(outer);
       const container = outer.querySelector('.bpx-player-container');
-      return ['normal', 'wide', 'web', 'full'].map(mode => {
+      const results = ['normal', 'wide', 'web', 'full'].map(mode => {
         container.dataset.screen = mode;
         const style = getComputedStyle(outer);
         return [style.borderTopLeftRadius, style.overflow, outer.contains(document.elementFromPoint(31, 121)),
           outer.contains(document.elementFromPoint(429, 121)), outer.contains(document.elementFromPoint(230, 200))];
       });
+      outer.remove();
+      return results;
     });
     for (const mode of modes.slice(0, 2)) assert.deepEqual(mode, ['14px', 'clip', false, false, true]);
     for (const mode of modes.slice(2)) assert.deepEqual(mode, ['0px', 'visible', true, true, true]);
@@ -386,5 +388,82 @@ describe('P · Chromium 播放器最小页面', () => {
       { mode: 'web', prevented: true, delta: 0.05 },
       { mode: 'full', prevented: true, delta: 0.05 },
     ]);
+  });
+
+  test('全屏胶囊 · 切换开关、替换播放器和全局隐藏', async () => {
+    const states = await page.evaluate(async () => {
+      const root = document.getElementById('bilibili-player');
+      const pill = UIManager.shadow.getElementById('bp-pill');
+      const states = [];
+      const sample = async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        states.push(getComputedStyle(pill).display === 'none');
+      };
+      const player = document.createElement('div');
+      player.className = 'bpx-player-container';
+      root.append(player);
+      player.dataset.screen = 'web';
+      await sample();
+      UIManager.moreSubTab = 'settings';
+      UIManager.openDrawerTab('more');
+      const toggle = UIManager.shadow.getElementById('bp-set-hide-fullscreen');
+      toggle.click();
+      await sample();
+      toggle.click();
+      await sample();
+      player.dataset.screen = 'wide';
+      await sample();
+      player.dataset.screen = 'full';
+      await sample();
+      player.remove();
+      await sample();
+      await root.requestFullscreen();
+      await sample();
+      await document.exitFullscreen();
+      await sample();
+      Store.saveSettings({ pillHidden: true });
+      UIManager.updatePill();
+      root.dataset.screen = 'web';
+      await sample();
+      root.dataset.screen = 'normal';
+      await sample();
+      Store.saveSettings({ pillHidden: false });
+      UIManager.updatePill();
+      return states;
+    });
+    assert.deepEqual(states, [true, false, true, false, true, false, true, false, true, true]);
+  });
+
+  test('定时主题 · 面板修改立即生效，跨分钟自动切换且可取消', async () => {
+    const result = await page.evaluate(() => {
+      const RealDate = Date;
+      const originalTimer = window.setTimeout;
+      let trigger, delay;
+      try {
+        let now = new RealDate(2026, 1, 1, 19, 29, 58);
+        window.Date = class extends RealDate {
+          constructor(...args) { super(...(args.length ? args : [now.getTime()])); }
+        };
+        Store.saveSettings({ glassEnabled: true, glassPreset: 'sakura', glassAutoNight: true });
+        UIManager.openDrawerTab('beauty');
+        const start = UIManager.shadow.getElementById('bp-night-start');
+        window.setTimeout = (fn, ms) => {
+          if (ms === 2000) { trigger = fn; delay = ms; return 0; }
+          return originalTimer(fn, ms);
+        };
+        start.value = '19:30';
+        start.dispatchEvent(new Event('change'));
+        const before = ThemePack.styleEl.textContent.includes('(sakura /');
+        now = new RealDate(2026, 1, 1, 19, 30);
+        trigger();
+        const after = ThemePack.styleEl.textContent.includes('(midnight /');
+        UIManager.shadow.getElementById('bp-g-autonight').click();
+        return [delay, before, after, ThemePack.nightTimer === null];
+      } finally {
+        window.Date = RealDate;
+        window.setTimeout = originalTimer;
+      }
+    });
+    assert.deepEqual(result, [2000, true, true, true]);
   });
 });

@@ -4,6 +4,9 @@
   function bootstrap() {
     PageEnhancer.apply();
     ThemePack.apply();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && ThemePack.nightTimer !== null) ThemePack.apply();
+    });
     UIManager.init();
     UIManager.syncPanelTheme();
 

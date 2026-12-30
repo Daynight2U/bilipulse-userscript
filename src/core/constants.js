@@ -82,6 +82,7 @@
     autoCloseLoginModal: false,
     autoDockPill: false,
     pillHidden: false,
+    hidePillFullscreen: true,
 
     // 下载引擎设置
     chunkedDownload: true, // 大文件 (>=24MB) 自动分块 Range 下载并支持单块重试续传
@@ -96,7 +97,9 @@
     glassEnabled: true,
     glassPreset: 'midnight', // 'sakura' | 'midnight' | 'glacier' | 'sunset' | 'custom'
     glassPerfTier: 'rich', // 'minimal' (极简无模糊) | 'balanced' (均衡轻模糊) | 'rich' (精致完整)
-    glassAutoNight: false, // 22:00~07:00 夜间自动切极夜主题
+    glassAutoNight: false,
+    glassNightStart: '22:00',
+    glassNightEnd: '07:00',
     glassDisabledHosts: [], // 单独禁用美化的 B 站子域列表，如 ['live.bilibili.com']
     glassDarkTone: false, // 自定义壁纸模式下选用深色或亮色毛玻璃卡片
     glassRadius: 14, // 全局圆角 (8 ~ 24 px)
