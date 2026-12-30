@@ -43,7 +43,7 @@ All notable changes to **BiliPulse** are documented in this file.
 - **Customizable Hotkeys & Real-Time Conflict Detection (`HotkeyUtils`)**: Click-to-record UI for 8 global/player shortcuts, `Esc` cancel, clear binding, live collision detection across actions, `sprintKey`, and reserved `Alt+1~9` quick account keys.
 - **Picture-in-Picture Enhancement (`Alt+P`)**: Toggle PiP from hotkey or Lab panel with automatic playback-rate sync and graceful `<bwp-video>` WASM fallback notices.
 - **Homepage & Search Keyword / UP Author Filter**: Hide matching video cards cleanly via plain case-insensitive text, `up:author` prefix, or `/regex/i` syntax (with safe fallback for invalid regexes).
-- **Open-Source Repo Polish**: Added `README_EN.md`, `CHANGELOG.md`, GitHub Issue templates, automated Tag Release workflow (`.github/workflows/release.yml`), and `docs/PROMOTION_PLAYBOOK.md`; added a non-intrusive `⭐ GitHub 点 Star / 反馈建议` menu entry.
+- **Open-Source Repo Polish**: Added `README_EN.md`, `CHANGELOG.md`, GitHub Issue templates, and automated Tag Release workflow (`.github/workflows/release.yml`); added a non-intrusive `⭐ GitHub 点 Star / 反馈建议` menu entry.
 
 ### Verified
 - `npm test`: build consistency check (`check:build`), `node --check`, `tests/verify.mjs` (QR, CookieParser, SpeedUtils, HotkeyUtils, WBI MD5, ThemePack, PageEnhancer filter, real FFmpeg/FFprobe mux + worker fallback), and 41/41 `tests/regression.mjs` tests passed.
