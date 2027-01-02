@@ -466,4 +466,245 @@ describe('P · Chromium 播放器最小页面', () => {
     });
     assert.deepEqual(result, [2000, true, true, true]);
   });
+  test('听视频 · 真音频频谱、暂停回收、控件同步与紧凑布局', async () => {
+    const player = page.locator('#bilibili-player');
+    await page.route('https://test.invalid/art.svg', route => route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">' +
+        '<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#5741ab"/><stop offset=".6" stop-color="#ff849b"/><stop offset="1" stop-color="#f3be8a"/></linearGradient></defs>' +
+        '<path fill="url(#sky)" d="M0 0h400v400H0z"/><circle fill="#ffedbc" cx="247" cy="169" r="78"/>' +
+        '<path fill="#8d539f" d="M0 215L99 131 247 248 400 115V400H0"/>' +
+        '<path fill="#422c77" d="M0 152L190 291 400 193V400H0"/><path fill="#1c1846" d="M0 283L133 327 400 242V400H0"/></svg>',
+    }));
+    await page.evaluate(() => {
+      const art = document.createElement('meta');
+      art.setAttribute('property','og:image');
+      art.content = 'https://test.invalid/art.svg';
+      document.head.append(art);
+      const root = document.querySelector('#bilibili-player');
+      root.style.cssText = 'width:1040px;height:585px;position:relative';
+      const wav = new Uint8Array(44 + 8000 * 45);
+      const view = new DataView(wav.buffer);
+      for (const [offset, tag] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']]) wav.set(new TextEncoder().encode(tag), offset);
+      for (const [offset, value] of [[4,wav.length-8],[16,16],[24,8000],[28,8000],[40,wav.length-44]]) view.setUint32(offset,value,true);
+      wav[20] = wav[22] = wav[32] = 1;
+      wav[34] = 8;
+      for (let i = 0; i < wav.length - 44; i++) {
+        const hz = i < 8000 * 15 ? 350 : 3000;
+        wav[44+i] = Math.round(128 + 52 * Math.sin(i * 2 * Math.PI * hz / 8000));
+      }
+      window.listenWav = wav;
+      window.tone = URL.createObjectURL(new Blob([wav], {type:'audio/wav'}));
+      window.originalResolver = testDownloader.resolveCurrentVideo;
+      testDownloader.resolveCurrentVideo = async () => ({meta:{title:'BiliPulse · 声音与频率'},audios:[{ext:'m4a',urls:[tone]}]});
+      Store.saveSettings({listenSpectrum:true});
+      const video = document.querySelector('video');
+      video.muted = false;
+      video.volume = 0.2;
+      window.peakIndex = () => {
+        const c = document.querySelector('.bp-listen-panel canvas');
+        const row = c.getContext('2d').getImageData(0,22,c.width,1).data;
+        return row.findIndex((v,i) => i % 4 === 3 && v > 0) >> 2;
+      };
+    });
+    await page.locator('.bp-listen').click();
+    const panel = page.locator('.bp-listen-panel');
+    const press = key => panel.locator('[data-action="'+key+'"]').click({timeout:2000});
+    await panel.waitFor({timeout:3000});
+    if (await panel.locator('audio').evaluate(a=>a.paused)) await press('play');
+    await page.waitForFunction(() => peakIndex() >= 0 && peakIndex() < 200, null, {timeout:3500});
+    await panel.locator('.bpl-cover img').waitFor({ timeout: 2000 });
+    if (process.env.BP_MEASURE) {
+      const measurement = await page.evaluate(async () => {
+        const original = AnalyserNode.prototype.getByteFrequencyData;
+        let calls = 0;
+        AnalyserNode.prototype.getByteFrequencyData = function (buffer) {
+          calls++;
+          return original.call(this, buffer);
+        };
+        try {
+          const start = performance.now();
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          const fps = calls * 1000 / (performance.now() - start);
+          const el = document.querySelector('#bilibili-player');
+          el.style.transform = 'translateX(-200vw)';
+          await new Promise(resolve => setTimeout(resolve, 200));
+          calls = 0;
+          await new Promise(resolve => setTimeout(resolve, 600));
+          el.style.transform = '';
+          return { fps, offscreenCalls: calls };
+        } finally {
+          AnalyserNode.prototype.getByteFrequencyData = original;
+        }
+      });
+      console.log('Spectrum measurement', measurement);
+      await page.waitForFunction(() => peakIndex() >= 0, null, {timeout:2500});
+    }
+    if (process.env.BP_PREVIEW) {
+      await page.evaluate(() => {
+        const audio = document.querySelector('audio');
+        audio.currentTime = 10;
+      });
+      await page.waitForFunction(() => peakIndex() >= 0 && document.querySelector('audio').currentTime > 10.2);
+      const hideToasts = await page.addStyleTag({ content: '#bilipulse-host {display:none!important}' });
+      await player.screenshot({path: process.env.BP_PREVIEW});
+      await hideToasts.evaluate(el => el.remove());
+    }
+    await player.evaluate(el => { el.style.transform = 'translateX(-200vw)'; });
+    await page.waitForFunction(() => peakIndex() === -1 && !document.querySelector('audio').paused, null, {timeout:2000});
+    await player.evaluate(el => { el.style.transform = ''; });
+    await page.waitForFunction(() => peakIndex() >= 0, null, {timeout:2500});
+    await press('forward');
+    await page.waitForFunction(() => peakIndex() > 250, null, {timeout:3500});
+    await press('play');
+    await page.waitForFunction(() => document.querySelector('audio').paused && peakIndex() === -1, null, {timeout:2000});
+    const seekResult = await panel.locator('.bpl-seek input').evaluate(input => {
+      const a = document.querySelector('.bp-listen-panel audio');
+      const before = a.currentTime;
+      for (const time of [17, 19, 21]) {
+        input.value = String(time);
+        input.dispatchEvent(new Event('input'));
+      }
+      const still = before === a.currentTime;
+      input.dispatchEvent(new Event('change'));
+      return [still, a.currentTime];
+    });
+    assert.deepEqual(seekResult, [true, 21]);
+    await press('spectrum');
+    assert.equal(await panel.locator('canvas').isVisible(), false);
+    await press('spectrum');
+    await press('play');
+    await page.waitForFunction(() => peakIndex() > 250, null, {timeout:3000});
+    await panel.locator('select').selectOption('1.5');
+    await page.waitForFunction(() => document.querySelector('audio').playbackRate === 1.5, null, {timeout:2000});
+    await press('volume');
+    assert.ok(await page.evaluate(() => document.querySelector('audio').muted && document.querySelector('video').muted));
+    await panel.locator('[data-sleep="15"]').click();
+    assert.match(await panel.locator('.bp-listen-sleep-status').innerText(), /后暂停/);
+    await panel.locator('[data-sleep="0"]').click();
+    for (const [w,h] of [[1040,585],[640,360],[360,240]]) {
+      const overflow = await player.evaluate((el,[w,h]) => {
+        el.style.width = w+'px'; el.style.height = h+'px';
+        const card = el.querySelector('.bpl-card');
+        return card.scrollWidth - card.clientWidth;
+      },[w,h]);
+      assert.ok(overflow <= 1);
+    }
+    await press('video');
+    await player.evaluate(el => {
+      el.removeAttribute('style');
+      document.querySelector('meta[property="og:image"]').remove();
+      testDownloader.resolveCurrentVideo = originalResolver;
+    });
+    await page.unroute('https://test.invalid/art.svg');
+  });
+
+  test('听视频 · 无跨域授权的 CDN 在同一地址回退普通音频', async () => {
+    const url = 'https://media.invalid/track.wav';
+    const body = Buffer.from(await page.evaluate(() => Array.from(listenWav.subarray(0, 32044))));
+    body.writeUInt32LE(body.length - 8, 4);
+    body.writeUInt32LE(body.length - 44, 40);
+    const modes = [];
+    await page.route(url, async route => {
+      modes.push(await route.request().headerValue('origin'));
+      return route.fulfill({status:200,headers:{'Access-Control-Allow-Origin':'https://other.invalid'},contentType:'audio/wav',body});
+    });
+    await page.evaluate(url => {
+      testDownloader.resolveCurrentVideo = async () => ({audios:[{ext:'m4a',urls:[url]}]});
+    },url);
+    await page.locator('.bp-listen').click();
+    await page.waitForFunction(() => document.querySelector('.bp-listen-panel audio')?.readyState >= 2, null, {timeout:4000});
+    const result = await page.evaluate(async () => {
+      const a = document.querySelector('.bp-listen-panel audio');
+      await a.play();
+      return [a.crossOrigin, a.paused,document.querySelector('[data-action="spectrum"]').disabled];
+    });
+    assert.deepEqual(result, [null,false,true]);
+    assert.ok(modes.includes('https://test.invalid') && modes.includes(null), JSON.stringify(modes));
+    await page.locator('.bp-listen').click();
+    await page.evaluate(() => { testDownloader.resolveCurrentVideo = originalResolver; delete window.listenWav; });
+    await page.unroute(url);
+  });
+
+  test('听视频 · 极简模式按需启用分析、无 Web Audio 时保留播放', async () => {
+    await page.evaluate(() => {
+      Store.saveSettings({glassPerfTier:'minimal',listenSpectrum:null});
+      testDownloader.resolveCurrentVideo = async () => ({audios:[{ext:'m4a',urls:[tone]}]});
+    });
+    const toggle = page.locator('[data-action="spectrum"]');
+    await page.locator('.bp-listen').click();
+    await toggle.waitFor({timeout:2000});
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+    await page.evaluate(async () => {
+      const a = document.querySelector('.bp-listen-panel audio');
+      a.currentTime = 3;
+      await a.play();
+    });
+    await toggle.click();
+    await page.waitForFunction(() => peakIndex() >= 0 && document.querySelector('audio').currentTime >= 3, null, {timeout:3000});
+    await page.locator('[data-action="video"]').click();
+    await page.evaluate(() => {
+      window.oldAudioContext = window.AudioContext;
+      window.AudioContext = undefined;
+    });
+    try {
+      await page.locator('.bp-listen').click();
+      await toggle.waitFor({timeout:2000});
+      assert.ok(await toggle.isDisabled());
+      assert.ok(await page.evaluate(async () => {
+        const a = document.querySelector('audio');
+        await a.play();
+        return !a.paused;
+      }));
+      await page.locator('[data-action="video"]').click();
+    } finally {
+      await page.evaluate(() => {
+        window.AudioContext = oldAudioContext;
+        URL.revokeObjectURL(tone);
+        testDownloader.resolveCurrentVideo = originalResolver;
+      });
+    }
+  });
+
+  test('二级页面美化 · 直播/游戏中心/会员购/热门在默认极夜模式下呈圆角暗色玻璃且搜索框文字清晰', async () => {
+    const result = await page.evaluate(() => {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = `
+        <div id="blive-home"><div class="link-navbar-wrap"><div class="link-navbar"><form id="nav-searchform"><input class="nav-search-content" /></form></div></div><a class="group block">直播间</a></div>
+        <div id="biliGameHeader"><input /></div>
+        <div id="home-v2-content"><div class="game-card theme-light"><span class="title">游戏</span></div></div>
+        <div class="project-list-item"><div class="project-list-item-title">漫展</div></div>
+        <div class="popular-container"><div class="video-card"><div class="video-card__info"><p class="video-name">热门</p></div></div></div>
+      `;
+      document.body.append(wrap);
+      try {
+        const bgOf = (sel) => getComputedStyle(wrap.querySelector(sel)).backgroundColor;
+        const rOf = (sel) => getComputedStyle(wrap.querySelector(sel)).borderTopLeftRadius;
+        return {
+          liveNavBg: bgOf('.link-navbar-wrap'),
+          liveSearchColor: getComputedStyle(wrap.querySelector('input.nav-search-content')).color,
+          liveCardRadius: rOf('#blive-home a.group.block'),
+          gameHeaderBg: bgOf('#biliGameHeader'),
+          gameCardBg: bgOf('.game-card.theme-light'),
+          gameCardRadius: rOf('.game-card.theme-light'),
+          showCardBg: bgOf('.project-list-item'),
+          showCardRadius: rOf('.project-list-item'),
+          popularCardBg: bgOf('.popular-container .video-card'),
+          popularCardRadius: rOf('.popular-container .video-card'),
+        };
+      } finally {
+        wrap.remove();
+      }
+    });
+    assert.notEqual(result.liveNavBg, 'rgb(255, 255, 255)');
+    assert.notEqual(result.gameHeaderBg, 'rgb(255, 255, 255)');
+    assert.notEqual(result.gameCardBg, 'rgb(255, 255, 255)');
+    assert.notEqual(result.showCardBg, 'rgb(255, 255, 255)');
+    assert.notEqual(result.popularCardBg, 'rgb(255, 255, 255)');
+    assert.equal(result.liveSearchColor, 'rgb(248, 250, 252)');
+    assert.equal(result.liveCardRadius, '14px');
+    assert.equal(result.gameCardRadius, '14px');
+    assert.equal(result.showCardRadius, '14px');
+    assert.equal(result.popularCardRadius, '14px');
+  });
 });

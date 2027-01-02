@@ -478,7 +478,22 @@ const disabledHostCss = ThemePack.buildCss(
   { hostname: 'live.bilibili.com' }
 );
 assert.equal(disabledHostCss, '', 'per-site disable must suppress CSS on matching host');
-console.log('  [PASS] ThemePack (5 presets, perf tiers, auto-night, per-host disable, URL sanitization)');
+
+// 二级/衍生页面美化规则与 @match 校验
+assert.ok(source.includes('// @match        https://www.biligame.com/*'), 'header must match www.biligame.com');
+assert.ok(source.includes('// @match        https://*.biligame.com/*'), 'header must match *.biligame.com');
+const darkSecCss = ThemePack.buildCss({ ...DEFAULT_SETTINGS, glassEnabled: true, glassPreset: 'midnight' });
+for (const token of [
+  '--v_bg1:', '--v_text1: #f3f4f6 !important;',
+  '#blive-home', '.link-navbar-wrap', 'input.nav-search-content', 'nav[aria-label="直播分区"]', '#head-info-vm',
+  '#biliGameHeader', '#home-v2-content', '.game-card.theme-light',
+  '.nav-header-wrapper', '.project-list-item',
+  'nav.fixed.bg-surface', 'input#keyword-search',
+  '.home-v3-app-container', '.popular-container .video-card', '.classroom-wrapper li.block-list-item',
+]) {
+  assert.ok(darkSecCss.includes(token), `ThemePack midnight CSS missing secondary page rule: ${token}`);
+}
+console.log('  [PASS] ThemePack (5 presets, perf tiers, auto-night, per-host disable, secondary pages, URL sanitization)');
 
 // ============================================================================
 // 真实 FFmpeg + FFprobe 端到端二进制验证：纯 JS fMP4 音视频无损合并器

@@ -176,7 +176,7 @@
       const darkTokenOverrides = isDark
         ? `
           :root, html, body {
-            color-scheme: dark;
+            color-scheme: dark !important;
             --bg1: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
             --bg2: rgba(24, 29, 44, ${opStrong.toFixed(2)}) !important;
             --bg3: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
@@ -186,27 +186,56 @@
             --bg2_rgb: 24, 29, 44 !important;
             --bg3_rgb: 32, 39, 58 !important;
             --bg1_float_rgb: 20, 25, 38 !important;
+            --v_bg1: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
+            --v_bg2: rgba(24, 29, 44, ${opStrong.toFixed(2)}) !important;
+            --v_bg3: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
+            --v_bg1_float: rgba(20, 25, 38, ${opPopup.toFixed(2)}) !important;
+            --v_bg2_float: rgba(28, 34, 52, ${opPopup.toFixed(2)}) !important;
             --Wh0: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
             --Wh0_rgb: 18, 22, 34 !important;
             --Wh0_u: #f3f4f6 !important;
             --Wh0_u_rgb: 243, 244, 246 !important;
             --Ga0: rgba(15, 19, 30, ${op.toFixed(2)}) !important;
             --Ga0_rgb: 15, 19, 30 !important;
+            --Ga0_s: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
             --Ga1: rgba(255, 255, 255, 0.07) !important;
             --Ga1_rgb: 32, 39, 58 !important;
+            --Ga1_s: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
             --Ga2: rgba(255, 255, 255, 0.12) !important;
             --Ga2_rgb: 44, 52, 74 !important;
+            --Ga2_s: rgba(44, 52, 74, ${opStrong.toFixed(2)}) !important;
+            --Ga3: rgba(255, 255, 255, 0.16) !important;
+            --Ga4: #64748b !important;
+            --Ga5: #94a3b8 !important;
+            --Ga6: #94a3b8 !important;
+            --Ga7: #cbd5e1 !important;
+            --Ga8: #cbd5e1 !important;
+            --Ga9: #e2e8f0 !important;
+            --Ga10: #f3f4f6 !important;
+            --graph_white: rgba(255, 255, 255, 0.08) !important;
             --graph_bg_thin: rgba(255, 255, 255, 0.06) !important;
             --graph_bg_regular: rgba(255, 255, 255, 0.10) !important;
             --graph_bg_thick: rgba(255, 255, 255, 0.15) !important;
             --graph_bg_bright: rgba(255, 255, 255, 0.11) !important;
+            --v_graph_white: rgba(255, 255, 255, 0.08) !important;
+            --v_graph_bg_thin: rgba(255, 255, 255, 0.06) !important;
+            --v_graph_bg_regular: rgba(255, 255, 255, 0.10) !important;
+            --v_graph_bg_thick: rgba(255, 255, 255, 0.15) !important;
             --text1: #f3f4f6 !important;
             --text2: #cbd5e1 !important;
             --text3: #94a3b8 !important;
             --text4: #64748b !important;
+            --v_text1: #f3f4f6 !important;
+            --v_text2: #cbd5e1 !important;
+            --v_text3: #94a3b8 !important;
+            --v_text4: #64748b !important;
             --line_light: rgba(255, 255, 255, 0.08) !important;
             --line_regular: rgba(255, 255, 255, 0.13) !important;
             --line_bold: rgba(255, 255, 255, 0.20) !important;
+            --v_line_light: rgba(255, 255, 255, 0.08) !important;
+            --v_line_regular: rgba(255, 255, 255, 0.13) !important;
+            --v_line_bold: rgba(255, 255, 255, 0.20) !important;
+            --v_line_border: rgba(255, 255, 255, 0.14) !important;
             color: #f3f4f6;
           }
           .bili-video-card__info--tit,
@@ -224,18 +253,32 @@
             color: #f3f4f6 !important;
           }
           .nav-search-input,
-          .search-input-el {
+          .search-input-el,
+          .nav-search-content,
+          input.nav-search-content,
+          #biliGameHeader input,
+          .nav-header-search-bar input,
+          input#keyword-search,
+          .classroom-wrapper .search-input {
             color: #f8fafc !important;
           }
           .nav-search-input::placeholder,
-          .search-input-el::placeholder {
+          .search-input-el::placeholder,
+          .nav-search-content::placeholder,
+          input.nav-search-content::placeholder,
+          #biliGameHeader input::placeholder,
+          .nav-header-search-bar input::placeholder,
+          input#keyword-search::placeholder,
+          .classroom-wrapper .search-input::placeholder {
             color: #94a3b8 !important;
           }
         `
         : `
           :root {
-            --bg1: rgba(255, 255, 255, ${op.toFixed(2)}) !important;
-            --bg1_float: rgba(255, 255, 255, ${opPopup.toFixed(2)}) !important;
+            --bg1: rgba(${tint}, ${op.toFixed(2)}) !important;
+            --bg1_float: rgba(${tint}, ${opPopup.toFixed(2)}) !important;
+            --v_bg1: rgba(${tint}, ${op.toFixed(2)}) !important;
+            --v_bg1_float: rgba(${tint}, ${opPopup.toFixed(2)}) !important;
             --line_light: rgba(15, 23, 42, 0.07) !important;
           }
         `;
@@ -309,10 +352,57 @@
         .bili-layout,
         .large-header,
         .bili-header,
-        .bili-header__channel {
+        .bili-header__channel,
+        #blive-home,
+        #blive-home .bg-bg,
+        #blive-home .min-w-1190px,
+        .live-home-page,
+        .live-room-app,
+        #home-v2-content,
+        .biligame-app,
+        .game-center-container,
+        body.theme-light,
+        .show-home,
+        .project-list-wrapper,
+        .home-v3-app-container,
+        .popular-container,
+        .popular-video-container,
+        .classroom-wrapper,
+        .classroom-innerWrapper,
+        .read-home,
+        .article-container,
+        .history-wrap,
+        .space-main,
+        .s-space {
           background-color: transparent !important;
           background-image: none !important;
         }
+
+        /* 页脚统一磨砂玻璃 */
+        .bili-footer,
+        .footer.bili-footer,
+        #home_footer,
+        #biliGameFooter,
+        .bili-game-footer,
+        .footer-wrp,
+        div.footer:not(.bili-header *) {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          border-top: 1px solid var(--bp-glass-border) !important;
+        }
+        ${isDark ? `
+        .bili-footer,
+        .bili-footer a,
+        .bili-footer span,
+        #biliGameFooter,
+        #biliGameFooter a,
+        #biliGameFooter span,
+        .footer-wrp,
+        .footer-wrp a {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
 
         /* ==============================================================
            层叠上下文保护：彻底杜绝搜索联想/顶栏弹窗被下方卡片和标签遮挡
@@ -744,6 +834,305 @@
           border-radius: 999px !important;
         }
 
+        /* ==============================================================
+           直播页面适配 (live.bilibili.com：首页 / 分区 / 直播间)
+           ============================================================== */
+        .link-navbar-wrap,
+        .link-navbar,
+        .link-navbar-ctnr {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+          box-shadow: 0 2px 16px rgba(15, 23, 42, ${isDark ? '0.32' : '0.045'}), var(--bp-glass-inset) !important;
+        }
+        .link-navbar #nav-searchform,
+        .link-navbar .search-bar {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+          box-shadow: var(--bp-glass-inset) !important;
+        }
+        .link-navbar .search-bar input,
+        .link-navbar input.nav-search-content {
+          background: transparent !important;
+        }
+        nav[aria-label="直播分区"] a,
+        nav[aria-label="直播分区"] button,
+        nav[aria-label="直播分区"] [role="button"] {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r-sm) !important;
+          box-shadow: var(--bp-glass-inset) !important;
+        }
+        #blive-home [class*="bg-bg-"],
+        #blive-home [class*="bg-graph_bg"],
+        #blive-home [class*="bg-white"],
+        .live-card,
+        .room-card-wrapper,
+        #head-info-vm,
+        #aside-area-vm,
+        #gift-control-vm,
+        #rank-list-vm,
+        .chat-history-panel,
+        .live-room-app .app-content .player-and-aside-area .aside-area {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        #blive-home a.group.block {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          padding: 6px !important;
+          overflow: hidden !important;
+        }
+        #blive-home a.group.block img {
+          border-radius: var(--bp-glass-r-sm) !important;
+        }
+        ${isDark ? `
+        .link-navbar .nav-title,
+        .link-navbar .nav-item,
+        .link-navbar a:not(.bg-brand_pink),
+        .link-navbar .entry-title,
+        .link-navbar .icon-font,
+        nav[aria-label="直播分区"] a,
+        nav[aria-label="直播分区"] button,
+        #blive-home h1,
+        #blive-home h2,
+        #blive-home h3,
+        #blive-home a.group.block,
+        #blive-home [class*="text-text1"],
+        #head-info-vm .room-owner-username,
+        #head-info-vm .header-info-ctnr {
+          color: #f3f4f6 !important;
+        }
+        #blive-home [class*="text-text2"],
+        #blive-home [class*="text-text3"] {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           游戏中心适配 (game.bilibili.com -> www.biligame.com)
+           ============================================================== */
+        #biliGameHeader,
+        .gc-header {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+          box-shadow: 0 2px 16px rgba(15, 23, 42, ${isDark ? '0.32' : '0.045'}), var(--bp-glass-inset) !important;
+        }
+        #biliGameHeader input {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+        }
+        .game-card,
+        .game-card.theme-light,
+        .game-card.theme-dark,
+        #home-v2-content .rank-card,
+        #home-v2-content .ranking-list,
+        #home-v2-content .section-card {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        ${isDark ? `
+        #biliGameHeader a,
+        #biliGameHeader span,
+        #home-v2-content h1,
+        #home-v2-content h2,
+        #home-v2-content h3,
+        #home-v2-content .header,
+        .game-card,
+        .game-card a,
+        .game-card .title,
+        .game-card .name {
+          color: #f3f4f6 !important;
+        }
+        .game-card .category,
+        .game-card .desc {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           会员购适配 (show.bilibili.com)
+           ============================================================== */
+        .nav-header-wrapper {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+          box-shadow: 0 2px 16px rgba(15, 23, 42, ${isDark ? '0.32' : '0.045'}), var(--bp-glass-inset) !important;
+        }
+        .nav-header-search-bar {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+        }
+        .nav-header-search-bar input {
+          background: transparent !important;
+        }
+        .showhome__switch__container,
+        .selector-wrapper {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+        }
+        .project-list-item,
+        .goods-item {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          overflow: hidden !important;
+        }
+        .project-list-item .project-list-item-img {
+          border-radius: var(--bp-glass-r-sm) !important;
+          overflow: hidden !important;
+        }
+        ${isDark ? `
+        .nav-header a,
+        .nav-header span,
+        .nav-header-mainsite,
+        .showhome__switch__container,
+        .showhome__switch__container a,
+        .selector-wrapper,
+        .city-item,
+        .selector-item,
+        .project-list-item .project-list-item-title,
+        .project-list-item-detail {
+          color: #f3f4f6 !important;
+        }
+        .project-list-item .project-list-item-time,
+        .project-list-item .project-list-item-address {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           哔哩哔哩漫画适配 (manga.bilibili.com · 仅美化壳层，不动阅读器画布)
+           ============================================================== */
+        nav.fixed.bg-surface {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+        }
+        div.bg-surface,
+        main.bg-surface {
+          background: transparent !important;
+        }
+        input#keyword-search {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+        }
+        [class*="SectionNavigator"],
+        [aria-label="排行榜"],
+        .manga-card,
+        .comic-card {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        ${isDark ? `
+        html.theme-light nav.bg-surface a,
+        html.theme-light nav.bg-surface span,
+        html.theme-light nav.bg-surface button,
+        html.theme-light [aria-label="排行榜"],
+        html.theme-light [aria-label="排行榜"] a,
+        html.theme-light [class*="SectionNavigator"] a,
+        html.theme-light [class*="SectionNavigator"] button {
+          color: #f3f4f6 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           主站二级频道页 (番剧/影视/热门/排行榜/课堂/专栏/历史/空间)
+           ============================================================== */
+        .home-index-wrapper,
+        .home-page-switch-wrapper,
+        .channel-entry.section,
+        .popular-container .nav-tabs,
+        .classroom-wrapper .nav,
+        .classroom-wrapper .search-container,
+        .article-container__content,
+        .article-holder,
+        .history-record,
+        .fav-main,
+        .fav-sidenav,
+        .security-left,
+        .security-right {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        .classroom-wrapper .search-container {
+          border-radius: 999px !important;
+        }
+        .classroom-wrapper ul.list.calculated li {
+          background: var(--bp-glass-bg-soft) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r-sm) !important;
+        }
+        .popular-container .video-card,
+        .rank-container .rank-item,
+        .classroom-wrapper li.block-list-item {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          padding: 8px !important;
+          overflow: hidden !important;
+        }
+        a.season-cover .season-cover-img,
+        .popular-container .video-card__content,
+        .classroom-wrapper li.block-list-item .block-list-item-img {
+          border-radius: var(--bp-glass-r-sm) !important;
+          overflow: hidden !important;
+        }
+        ${isDark ? `
+        .season-cover-title,
+        .home-v3-app-container h2,
+        .home-v3-app-container h3,
+        .popular-container .nav-tabs__item,
+        .popular-container .video-card__info .video-name,
+        .classroom-wrapper li.block-list-item .block-list-item-title,
+        .classroom-wrapper ul.list.calculated li {
+          color: #f3f4f6 !important;
+        }
+        .popular-container .video-card__info,
+        .classroom-wrapper li.block-list-item .block-list-item-desc {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
         ${hoverLiftCss}
       `;
       return perfTier === 'minimal' ? this.stripBackdrop(rawCss) : rawCss;
@@ -775,9 +1164,12 @@
       if (!s.glassEnabled || this.isDisabledOnHost(s)) {
         if (this.styleEl) this.styleEl.textContent = '';
         if (this.bgEl) this.bgEl.remove(), (this.bgEl = null);
+        document.documentElement?.style?.removeProperty?.('color-scheme');
         UIManager.syncPanelTheme?.();
         return;
       }
+
+      document.documentElement?.style?.setProperty?.('color-scheme', this.isDarkActive(s) ? 'dark' : 'light');
 
       if (!this.bgEl) {
         this.bgEl = document.createElement('div');

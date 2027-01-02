@@ -19,19 +19,7 @@
           white-space: nowrap; text-shadow: 0 1px 3px #000;
         }
         .bp-listen:hover, .bp-listen[aria-pressed="true"] { color: #62dcff; }
-        .bp-listen-panel {
-          position: absolute; inset: 0; z-index: 100; pointer-events: none;
-          display: flex; flex-direction: column; align-items: center; justify-content: center;
-          gap: 14px; background: radial-gradient(ellipse at top, #253659, #0c1020 80%);
-          color: #ced8ee; font: 13px system-ui;
-        }
-        .bp-listen-panel strong { color: white; font-size: 22px; }
-        .bp-listen-panel audio { display: block !important; pointer-events: auto; width: min(80%, 480px); }
-        .bp-listen-sleep { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; pointer-events: auto; }
-        .bp-listen-sleep button { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.08); color: #e2e8f0; cursor: pointer; font-size: 12px; }
-        .bp-listen-sleep button:hover, .bp-listen-sleep button.is-active { background: rgba(98,220,255,0.22); border-color: #62dcff; color: #fff; }
-        .bp-listen-sleep-status { font-size: 12px; color: #93c5fd; margin-left: 4px; }
-        .bpx-player-video-area:has(> .bp-listen-panel) .bpx-player-control-wrap { z-index: 101; }
+        ${LISTEN_STYLES}
       `];
       if (s.injectNativeRateMenu) {
         rules.push('.bpx-player-ctrl-playbackrate-menu { max-height: 360px !important; overflow-y: auto !important; scrollbar-width: thin; }');

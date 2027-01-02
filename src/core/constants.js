@@ -82,6 +82,7 @@
     autoCloseLoginModal: false,
     autoDockPill: false,
     pillHidden: false,
+    listenSpectrum: null, // 未指定时遵循极简和减少动态效果偏好
     hidePillFullscreen: true,
 
     // 下载引擎设置

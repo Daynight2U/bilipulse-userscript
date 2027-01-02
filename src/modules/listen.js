@@ -216,19 +216,7 @@
         if (!current()) return;
         const track = data?.audios.find(a => a.ext === 'm4a' && a.id !== 30250);
         if (!track?.urls.length) return fail();
-        panel.className = 'bp-listen-panel';
-        panel.innerHTML =
-          '<strong>正在听视频</strong>' +
-          '<span>使用下方音频控件调整进度 · 点「看视频」返回</span>' +
-          '<div class="bp-listen-sleep">' +
-          '<button type="button" data-sleep="15">15分钟</button>' +
-          '<button type="button" data-sleep="30">30分钟</button>' +
-          '<button type="button" data-sleep="60">60分钟</button>' +
-          '<button type="button" data-sleep="0">取消定时</button>' +
-          '<span class="bp-listen-sleep-status"></span>' +
-          '</div>';
-        audio.controls = true;
-        panel.insertBefore(audio, panel.querySelector('.bp-listen-sleep'));
+        renderListenPanel(this, session, data);
         panel.querySelectorAll('[data-sleep]').forEach((btn) => {
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -246,7 +234,10 @@
           audio.muted = media.muted;
         };
         const urls = [...new Set(track.urls.filter(Boolean))];
-        let attempt = 0;
+        // 仅可读的跨域响应才能提供真实频谱。失败时同一地址退回普通播放。
+        let analysing = session.spectrum.canAnalyse();
+        let index = 0;
+        let generation = 0;
         let timeout;
         let retryDelayTimer;
         session.position = media.currentTime;
@@ -255,16 +246,27 @@
           clearTimeout(timeout);
           clearTimeout(retryDelayTimer);
           if (session.active && audio.readyState > 0) session.position = audio.currentTime;
-          if (attempt >= urls.length) return fail();
-          if (withBackoff && attempt > 0) {
-            retryDelayTimer = setTimeout(() => retry(false), 120);
+          if (session.playing) session.starting = true;
+          if (analysing) {
+            analysing = false;
+            loadTrack();
             return;
           }
-          const index = attempt++;
+          if (++index >= urls.length) return fail();
+          analysing = session.spectrum.canAnalyse();
+          if (withBackoff) retryDelayTimer = setTimeout(loadTrack, 120);
+          else loadTrack();
+        };
+        const loadTrack = () => {
+          if (!current()) return;
+          const token = ++generation;
+          if (analysing) audio.crossOrigin = 'anonymous';
+          else audio.removeAttribute('crossorigin');
           timeout = setTimeout(() => retry(false), 15000);
           audio.onloadedmetadata = async () => {
-            if (!current() || index !== attempt - 1) return;
+            if (!current() || token !== generation) return;
             try {
+              if (!analysing && session.spectrum.canAnalyse()) session.spectrum.unavailable();
               sync();
               audio.currentTime = session.active ? session.position : media.currentTime;
               if (!session.active) {
@@ -291,14 +293,23 @@
                 media.addEventListener('seeking', () => { audio.currentTime = media.currentTime; }, options);
               }
               if (session.starting || session.playing) await audio.play();
-              if (!current() || index !== attempt - 1) return;
+              if (!current() || token !== generation) return;
               session.starting = false;
               clearTimeout(timeout);
             } catch {
-              if (index === attempt - 1 && !audio.error) fail();
+              if (token === generation && !audio.error) fail();
             }
           };
           audio.src = urls[index];
+        };
+        session.enableSpectrum = () => {
+          if (analysing || !current() || !session.active) return;
+          session.position = audio.currentTime;
+          session.starting = !audio.paused;
+          clearTimeout(timeout);
+          clearTimeout(retryDelayTimer);
+          analysing = true;
+          loadTrack();
         };
         events.signal.addEventListener('abort', () => {
           clearTimeout(timeout);
@@ -311,7 +322,8 @@
           if (audio.readyState > 0) session.position = audio.currentTime;
         }, options);
         audio.addEventListener('error', () => retry(true), options);
-        retry(false);
+        if (!urls.length) return fail();
+        loadTrack();
       } catch { fail(); }
     },
   };

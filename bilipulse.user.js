@@ -2,7 +2,7 @@
 // @name         BiliPulse · B站全能助手（多账号秒切/倍速/下载/毛玻璃）
 // @name:en      BiliPulse · Bilibili Suite (Multi-Account / Speed / Download / Glass)
 // @namespace    https://github.com/Daynight2U/bilipulse-userscript
-// @version      1.7.1
+// @version      1.8.0
 // @description  【零依赖单文件】电脑端 Bilibili(哔哩哔哩) 全能油猴脚本：多账号同时在线无感秒切（本地扫码添号永不互踢、静默/保进度切、防误退）、0.1x~16x自由倍速与UP主独立记忆、高清视频与纯音频无损下载（WBI签名+Worker后台fMP4合并+分块续传+流式直写）、5套圆角毛玻璃美化、画中画、自定义快捷键冲突检测、首页/搜索关键词与UP主屏蔽、字幕搜索与听视频。
 // @description:en Zero-dependency Bilibili desktop userscript: seamless multi-account switching without logout, 0.1x-16x custom playback speed, lossless MP4/M4A/FLAC downloader with Worker fMP4 muxer & chunked Range resume, glassmorphism themes, PiP, custom hotkeys, keyword/UP filter & subtitle search.
 // @author       Daynight2U
@@ -18,6 +18,8 @@
 // @match        https://www.bilibili.com/*
 // @match        https://bilibili.com/*
 // @match        https://*.bilibili.com/*
+// @match        https://www.biligame.com/*
+// @match        https://*.biligame.com/*
 // @icon         https://www.bilibili.com/favicon.ico
 // @grant        GM_cookie
 // @grant        GM.cookie
@@ -129,6 +131,7 @@
     autoCloseLoginModal: false,
     autoDockPill: false,
     pillHidden: false,
+    listenSpectrum: null, // 未指定时遵循极简和减少动态效果偏好
     hidePillFullscreen: true,
 
     // 下载引擎设置
@@ -1795,7 +1798,7 @@
     exportAllConfig() {
       return {
         app: APP_NAME,
-        version: '1.7.1',
+        version: '1.8.0',
         exportedAt: new Date().toISOString(),
         settings: this.getSettings(),
         videoSpeeds: GM_getValue(STORAGE_KEYS.VIDEO_SPEEDS, {}) || {},
@@ -2332,7 +2335,7 @@
       const darkTokenOverrides = isDark
         ? `
           :root, html, body {
-            color-scheme: dark;
+            color-scheme: dark !important;
             --bg1: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
             --bg2: rgba(24, 29, 44, ${opStrong.toFixed(2)}) !important;
             --bg3: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
@@ -2342,27 +2345,56 @@
             --bg2_rgb: 24, 29, 44 !important;
             --bg3_rgb: 32, 39, 58 !important;
             --bg1_float_rgb: 20, 25, 38 !important;
+            --v_bg1: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
+            --v_bg2: rgba(24, 29, 44, ${opStrong.toFixed(2)}) !important;
+            --v_bg3: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
+            --v_bg1_float: rgba(20, 25, 38, ${opPopup.toFixed(2)}) !important;
+            --v_bg2_float: rgba(28, 34, 52, ${opPopup.toFixed(2)}) !important;
             --Wh0: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
             --Wh0_rgb: 18, 22, 34 !important;
             --Wh0_u: #f3f4f6 !important;
             --Wh0_u_rgb: 243, 244, 246 !important;
             --Ga0: rgba(15, 19, 30, ${op.toFixed(2)}) !important;
             --Ga0_rgb: 15, 19, 30 !important;
+            --Ga0_s: rgba(18, 22, 34, ${op.toFixed(2)}) !important;
             --Ga1: rgba(255, 255, 255, 0.07) !important;
             --Ga1_rgb: 32, 39, 58 !important;
+            --Ga1_s: rgba(32, 39, 58, ${opStrong.toFixed(2)}) !important;
             --Ga2: rgba(255, 255, 255, 0.12) !important;
             --Ga2_rgb: 44, 52, 74 !important;
+            --Ga2_s: rgba(44, 52, 74, ${opStrong.toFixed(2)}) !important;
+            --Ga3: rgba(255, 255, 255, 0.16) !important;
+            --Ga4: #64748b !important;
+            --Ga5: #94a3b8 !important;
+            --Ga6: #94a3b8 !important;
+            --Ga7: #cbd5e1 !important;
+            --Ga8: #cbd5e1 !important;
+            --Ga9: #e2e8f0 !important;
+            --Ga10: #f3f4f6 !important;
+            --graph_white: rgba(255, 255, 255, 0.08) !important;
             --graph_bg_thin: rgba(255, 255, 255, 0.06) !important;
             --graph_bg_regular: rgba(255, 255, 255, 0.10) !important;
             --graph_bg_thick: rgba(255, 255, 255, 0.15) !important;
             --graph_bg_bright: rgba(255, 255, 255, 0.11) !important;
+            --v_graph_white: rgba(255, 255, 255, 0.08) !important;
+            --v_graph_bg_thin: rgba(255, 255, 255, 0.06) !important;
+            --v_graph_bg_regular: rgba(255, 255, 255, 0.10) !important;
+            --v_graph_bg_thick: rgba(255, 255, 255, 0.15) !important;
             --text1: #f3f4f6 !important;
             --text2: #cbd5e1 !important;
             --text3: #94a3b8 !important;
             --text4: #64748b !important;
+            --v_text1: #f3f4f6 !important;
+            --v_text2: #cbd5e1 !important;
+            --v_text3: #94a3b8 !important;
+            --v_text4: #64748b !important;
             --line_light: rgba(255, 255, 255, 0.08) !important;
             --line_regular: rgba(255, 255, 255, 0.13) !important;
             --line_bold: rgba(255, 255, 255, 0.20) !important;
+            --v_line_light: rgba(255, 255, 255, 0.08) !important;
+            --v_line_regular: rgba(255, 255, 255, 0.13) !important;
+            --v_line_bold: rgba(255, 255, 255, 0.20) !important;
+            --v_line_border: rgba(255, 255, 255, 0.14) !important;
             color: #f3f4f6;
           }
           .bili-video-card__info--tit,
@@ -2380,18 +2412,32 @@
             color: #f3f4f6 !important;
           }
           .nav-search-input,
-          .search-input-el {
+          .search-input-el,
+          .nav-search-content,
+          input.nav-search-content,
+          #biliGameHeader input,
+          .nav-header-search-bar input,
+          input#keyword-search,
+          .classroom-wrapper .search-input {
             color: #f8fafc !important;
           }
           .nav-search-input::placeholder,
-          .search-input-el::placeholder {
+          .search-input-el::placeholder,
+          .nav-search-content::placeholder,
+          input.nav-search-content::placeholder,
+          #biliGameHeader input::placeholder,
+          .nav-header-search-bar input::placeholder,
+          input#keyword-search::placeholder,
+          .classroom-wrapper .search-input::placeholder {
             color: #94a3b8 !important;
           }
         `
         : `
           :root {
-            --bg1: rgba(255, 255, 255, ${op.toFixed(2)}) !important;
-            --bg1_float: rgba(255, 255, 255, ${opPopup.toFixed(2)}) !important;
+            --bg1: rgba(${tint}, ${op.toFixed(2)}) !important;
+            --bg1_float: rgba(${tint}, ${opPopup.toFixed(2)}) !important;
+            --v_bg1: rgba(${tint}, ${op.toFixed(2)}) !important;
+            --v_bg1_float: rgba(${tint}, ${opPopup.toFixed(2)}) !important;
             --line_light: rgba(15, 23, 42, 0.07) !important;
           }
         `;
@@ -2465,10 +2511,57 @@
         .bili-layout,
         .large-header,
         .bili-header,
-        .bili-header__channel {
+        .bili-header__channel,
+        #blive-home,
+        #blive-home .bg-bg,
+        #blive-home .min-w-1190px,
+        .live-home-page,
+        .live-room-app,
+        #home-v2-content,
+        .biligame-app,
+        .game-center-container,
+        body.theme-light,
+        .show-home,
+        .project-list-wrapper,
+        .home-v3-app-container,
+        .popular-container,
+        .popular-video-container,
+        .classroom-wrapper,
+        .classroom-innerWrapper,
+        .read-home,
+        .article-container,
+        .history-wrap,
+        .space-main,
+        .s-space {
           background-color: transparent !important;
           background-image: none !important;
         }
+
+        /* 页脚统一磨砂玻璃 */
+        .bili-footer,
+        .footer.bili-footer,
+        #home_footer,
+        #biliGameFooter,
+        .bili-game-footer,
+        .footer-wrp,
+        div.footer:not(.bili-header *) {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(170%) !important;
+          border-top: 1px solid var(--bp-glass-border) !important;
+        }
+        ${isDark ? `
+        .bili-footer,
+        .bili-footer a,
+        .bili-footer span,
+        #biliGameFooter,
+        #biliGameFooter a,
+        #biliGameFooter span,
+        .footer-wrp,
+        .footer-wrp a {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
 
         /* ==============================================================
            层叠上下文保护：彻底杜绝搜索联想/顶栏弹窗被下方卡片和标签遮挡
@@ -2900,6 +2993,305 @@
           border-radius: 999px !important;
         }
 
+        /* ==============================================================
+           直播页面适配 (live.bilibili.com：首页 / 分区 / 直播间)
+           ============================================================== */
+        .link-navbar-wrap,
+        .link-navbar,
+        .link-navbar-ctnr {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+          box-shadow: 0 2px 16px rgba(15, 23, 42, ${isDark ? '0.32' : '0.045'}), var(--bp-glass-inset) !important;
+        }
+        .link-navbar #nav-searchform,
+        .link-navbar .search-bar {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+          box-shadow: var(--bp-glass-inset) !important;
+        }
+        .link-navbar .search-bar input,
+        .link-navbar input.nav-search-content {
+          background: transparent !important;
+        }
+        nav[aria-label="直播分区"] a,
+        nav[aria-label="直播分区"] button,
+        nav[aria-label="直播分区"] [role="button"] {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r-sm) !important;
+          box-shadow: var(--bp-glass-inset) !important;
+        }
+        #blive-home [class*="bg-bg-"],
+        #blive-home [class*="bg-graph_bg"],
+        #blive-home [class*="bg-white"],
+        .live-card,
+        .room-card-wrapper,
+        #head-info-vm,
+        #aside-area-vm,
+        #gift-control-vm,
+        #rank-list-vm,
+        .chat-history-panel,
+        .live-room-app .app-content .player-and-aside-area .aside-area {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        #blive-home a.group.block {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          padding: 6px !important;
+          overflow: hidden !important;
+        }
+        #blive-home a.group.block img {
+          border-radius: var(--bp-glass-r-sm) !important;
+        }
+        ${isDark ? `
+        .link-navbar .nav-title,
+        .link-navbar .nav-item,
+        .link-navbar a:not(.bg-brand_pink),
+        .link-navbar .entry-title,
+        .link-navbar .icon-font,
+        nav[aria-label="直播分区"] a,
+        nav[aria-label="直播分区"] button,
+        #blive-home h1,
+        #blive-home h2,
+        #blive-home h3,
+        #blive-home a.group.block,
+        #blive-home [class*="text-text1"],
+        #head-info-vm .room-owner-username,
+        #head-info-vm .header-info-ctnr {
+          color: #f3f4f6 !important;
+        }
+        #blive-home [class*="text-text2"],
+        #blive-home [class*="text-text3"] {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           游戏中心适配 (game.bilibili.com -> www.biligame.com)
+           ============================================================== */
+        #biliGameHeader,
+        .gc-header {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+          box-shadow: 0 2px 16px rgba(15, 23, 42, ${isDark ? '0.32' : '0.045'}), var(--bp-glass-inset) !important;
+        }
+        #biliGameHeader input {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+        }
+        .game-card,
+        .game-card.theme-light,
+        .game-card.theme-dark,
+        #home-v2-content .rank-card,
+        #home-v2-content .ranking-list,
+        #home-v2-content .section-card {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        ${isDark ? `
+        #biliGameHeader a,
+        #biliGameHeader span,
+        #home-v2-content h1,
+        #home-v2-content h2,
+        #home-v2-content h3,
+        #home-v2-content .header,
+        .game-card,
+        .game-card a,
+        .game-card .title,
+        .game-card .name {
+          color: #f3f4f6 !important;
+        }
+        .game-card .category,
+        .game-card .desc {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           会员购适配 (show.bilibili.com)
+           ============================================================== */
+        .nav-header-wrapper {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+          box-shadow: 0 2px 16px rgba(15, 23, 42, ${isDark ? '0.32' : '0.045'}), var(--bp-glass-inset) !important;
+        }
+        .nav-header-search-bar {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+        }
+        .nav-header-search-bar input {
+          background: transparent !important;
+        }
+        .showhome__switch__container,
+        .selector-wrapper {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+        }
+        .project-list-item,
+        .goods-item {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          overflow: hidden !important;
+        }
+        .project-list-item .project-list-item-img {
+          border-radius: var(--bp-glass-r-sm) !important;
+          overflow: hidden !important;
+        }
+        ${isDark ? `
+        .nav-header a,
+        .nav-header span,
+        .nav-header-mainsite,
+        .showhome__switch__container,
+        .showhome__switch__container a,
+        .selector-wrapper,
+        .city-item,
+        .selector-item,
+        .project-list-item .project-list-item-title,
+        .project-list-item-detail {
+          color: #f3f4f6 !important;
+        }
+        .project-list-item .project-list-item-time,
+        .project-list-item .project-list-item-address {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           哔哩哔哩漫画适配 (manga.bilibili.com · 仅美化壳层，不动阅读器画布)
+           ============================================================== */
+        nav.fixed.bg-surface {
+          background: var(--bp-glass-bg-nav) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(180%) !important;
+          border-bottom: 1px solid var(--bp-glass-border) !important;
+        }
+        div.bg-surface,
+        main.bg-surface {
+          background: transparent !important;
+        }
+        input#keyword-search {
+          background: var(--bp-glass-bg) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: 999px !important;
+        }
+        [class*="SectionNavigator"],
+        [aria-label="排行榜"],
+        .manga-card,
+        .comic-card {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        ${isDark ? `
+        html.theme-light nav.bg-surface a,
+        html.theme-light nav.bg-surface span,
+        html.theme-light nav.bg-surface button,
+        html.theme-light [aria-label="排行榜"],
+        html.theme-light [aria-label="排行榜"] a,
+        html.theme-light [class*="SectionNavigator"] a,
+        html.theme-light [class*="SectionNavigator"] button {
+          color: #f3f4f6 !important;
+        }
+        ` : ''}
+
+        /* ==============================================================
+           主站二级频道页 (番剧/影视/热门/排行榜/课堂/专栏/历史/空间)
+           ============================================================== */
+        .home-index-wrapper,
+        .home-page-switch-wrapper,
+        .channel-entry.section,
+        .popular-container .nav-tabs,
+        .classroom-wrapper .nav,
+        .classroom-wrapper .search-container,
+        .article-container__content,
+        .article-holder,
+        .history-record,
+        .fav-main,
+        .fav-sidenav,
+        .security-left,
+        .security-right {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+        }
+        .classroom-wrapper .search-container {
+          border-radius: 999px !important;
+        }
+        .classroom-wrapper ul.list.calculated li {
+          background: var(--bp-glass-bg-soft) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r-sm) !important;
+        }
+        .popular-container .video-card,
+        .rank-container .rank-item,
+        .classroom-wrapper li.block-list-item {
+          background: var(--bp-glass-bg) !important;
+          backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          -webkit-backdrop-filter: blur(var(--bp-glass-blur)) saturate(165%) !important;
+          border: 1px solid var(--bp-glass-border) !important;
+          border-radius: var(--bp-glass-r) !important;
+          box-shadow: var(--bp-glass-shadow), var(--bp-glass-inset) !important;
+          padding: 8px !important;
+          overflow: hidden !important;
+        }
+        a.season-cover .season-cover-img,
+        .popular-container .video-card__content,
+        .classroom-wrapper li.block-list-item .block-list-item-img {
+          border-radius: var(--bp-glass-r-sm) !important;
+          overflow: hidden !important;
+        }
+        ${isDark ? `
+        .season-cover-title,
+        .home-v3-app-container h2,
+        .home-v3-app-container h3,
+        .popular-container .nav-tabs__item,
+        .popular-container .video-card__info .video-name,
+        .classroom-wrapper li.block-list-item .block-list-item-title,
+        .classroom-wrapper ul.list.calculated li {
+          color: #f3f4f6 !important;
+        }
+        .popular-container .video-card__info,
+        .classroom-wrapper li.block-list-item .block-list-item-desc {
+          color: #cbd5e1 !important;
+        }
+        ` : ''}
+
         ${hoverLiftCss}
       `;
       return perfTier === 'minimal' ? this.stripBackdrop(rawCss) : rawCss;
@@ -2931,9 +3323,12 @@
       if (!s.glassEnabled || this.isDisabledOnHost(s)) {
         if (this.styleEl) this.styleEl.textContent = '';
         if (this.bgEl) this.bgEl.remove(), (this.bgEl = null);
+        document.documentElement?.style?.removeProperty?.('color-scheme');
         UIManager.syncPanelTheme?.();
         return;
       }
+
+      document.documentElement?.style?.setProperty?.('color-scheme', this.isDarkActive(s) ? 'dark' : 'light');
 
       if (!this.bgEl) {
         this.bgEl = document.createElement('div');
@@ -3489,6 +3884,366 @@
     },
   };
 
+  // 只捕获音频的副本，始终保留 <audio> 的原生输出。无需麦克风或第二次下载。
+  function bindSpectrum(session, settings) {
+    const { audio, panel, events: { signal } } = session;
+    const canvas = panel.querySelector('canvas');
+    const toggle = panel.querySelector('[data-action="spectrum"]');
+    const Context = window.AudioContext || window.webkitAudioContext;
+    const capture = audio.captureStream || audio.mozCaptureStream;
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const light = settings.glassPerfTier !== 'rich' || reduced;
+    const fps = light ? 15 : 30;
+    const count = light ? 32 : 48;
+    let enabled = typeof settings.listenSpectrum === 'boolean'
+      ? settings.listenSpectrum : !reduced && settings.glassPerfTier !== 'minimal';
+    let available = !!(Context && capture);
+    let visible = !window.IntersectionObserver, graph = null, frame = 0, previous = 0;
+    let ctx;
+    try { ctx = canvas.getContext('2d'); } catch { /* 浏览器禁用 Canvas */ }
+    available = available && !!ctx;
+    const update = () => {
+      toggle.disabled = !available;
+      toggle.title = available ? (enabled ? '关闭实时频谱' : '开启实时频谱') : '当前音源或浏览器不支持频谱，音频正常播放';
+      toggle.setAttribute('aria-label', toggle.title);
+      toggle.setAttribute('aria-pressed', String(available && enabled));
+      canvas.hidden = !enabled || !available;
+    };
+    const dispose = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      previous = 0;
+      ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      if (!graph) return;
+      const { source, stream, context } = graph;
+      graph = null;
+      if (context) context.onstatechange = null;
+      source?.disconnect();
+      stream?.getTracks().forEach(track => track.stop());
+      context?.close().catch(() => {});
+    };
+    function unavailable() {
+      available = false;
+      dispose();
+      update();
+    }
+    function refresh() {
+      if (!enabled || !available || signal.aborted || document.hidden || !visible ||
+          audio.paused || audio.ended || audio.readyState < 2 || audio.error) {
+        dispose();
+        return;
+      }
+      if (graph) return;
+      const g = graph = {};
+      try {
+        g.stream = capture.call(audio);
+        if (!g.stream.getAudioTracks().length) return unavailable();
+        g.context = new Context({ latencyHint: 'playback' });
+        g.source = g.context.createMediaStreamSource(g.stream);
+        const analyser = g.context.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.76;
+        analyser.minDecibels = -90;
+        analyser.maxDecibels = -20;
+        g.source.connect(analyser);
+        const bins = new Uint8Array(analyser.frequencyBinCount);
+        const maxBin = Math.min(bins.length, Math.ceil(16000 * analyser.fftSize / g.context.sampleRate));
+        const edges = Array.from({ length: count + 1 }, (_, i) =>
+          1 + Math.floor((maxBin - 1) * Math.expm1(3 * i / count) / Math.expm1(3)));
+        const { width, height } = canvas;
+        const gradient = ctx.createLinearGradient(0, 0, width, 0);
+        gradient.addColorStop(0, '#ff96ba');
+        gradient.addColorStop(0.52, '#c1adff');
+        gradient.addColorStop(1, '#68e8fa');
+        ctx.fillStyle = gradient;
+        const step = width / count;
+        const draw = now => {
+          if (g !== graph) return;
+          frame = requestAnimationFrame(draw);
+          if (now - previous < 1000 / fps - 0.5) return;
+          previous = now;
+          analyser.getByteFrequencyData(bins);
+          ctx.clearRect(0, 0, width, height);
+          for (let i = 0; i < count; i++) {
+            let peak = 0;
+            for (let j = edges[i]; j < edges[i + 1]; j++) peak = Math.max(peak, bins[j]);
+            const h = Math.max(3, height * peak / 255);
+            ctx.fillRect(i * step, (height - h) / 2, step * 0.62, h);
+          }
+        };
+        const ready = () => {
+          if (g === graph && !frame && g.context.state === 'running') frame = requestAnimationFrame(draw);
+        };
+        g.context.onstatechange = ready;
+        g.context.resume().then(ready, () => { if (graph === g) unavailable(); });
+      } catch { unavailable(); }
+    }
+    session.spectrum = { unavailable, canAnalyse: () => enabled && available };
+    toggle.addEventListener('click', () => {
+      enabled = !enabled;
+      Store.saveSettings({ listenSpectrum: enabled });
+      update();
+      if (enabled && !audio.crossOrigin) session.enableSpectrum();
+      else refresh();
+    }, { signal });
+    for (const event of ['playing', 'pause', 'ended', 'emptied', 'waiting', 'error']) {
+      audio.addEventListener(event, event === 'waiting' ? dispose : refresh, { signal });
+    }
+    document.addEventListener('visibilitychange', refresh, { signal });
+    const observer = window.IntersectionObserver && new IntersectionObserver(entries => {
+      visible = entries[entries.length - 1].isIntersecting;
+      refresh();
+    });
+    observer?.observe(panel);
+    signal.addEventListener('abort', () => { observer?.disconnect(); dispose(); }, { once: true });
+    update();
+  }
+
+  const LISTEN_STYLES = `
+    .bp-listen-panel {
+      --bpl-tint:#46669b; --accent:#85e4fa;
+      position:absolute; inset:0; z-index:100; overflow:hidden; isolation:isolate;
+      container-type:size; display:grid; place-items:center; pointer-events:none;
+      color:#f8faff; font:14px/1.45 system-ui,sans-serif;
+      background:radial-gradient(ellipse at 20% 0%,var(--bpl-tint),transparent 75%),#0a1021;
+    }
+    .bp-listen-panel .bpl-bg {
+      position:absolute; inset:-8%; width:116%; height:116%; object-fit:cover;
+      filter:blur(34px); opacity:.32; z-index:-2;
+    }
+    .bp-listen-panel::before {
+      content:""; position:absolute; inset:0; z-index:-1;
+      background:linear-gradient(135deg,#0b102447,#0b1024b3);
+    }
+    .bp-listen-panel audio, .bp-listen-panel [hidden] {display:none!important}
+    .bp-listen-panel * {box-sizing:border-box}
+    .bp-listen-panel .bpl-card {
+      width:min(620px,92%); max-height:calc(100% - 76px); margin-bottom:32px; overflow:auto;
+      padding:22px 28px; border:1px solid #ffffff26; border-radius:26px;
+      background:linear-gradient(130deg,#22283cde,#101629eb); box-shadow:0 16px 48px #0003;
+      pointer-events:auto; color-scheme:dark; scrollbar-width:thin;
+    }
+    .bp-listen-panel :where(.bpl-top,.bpl-top span,.bpl-info,.bpl-seek,.bpl-controls>div,.bp-listen-sleep,button) {
+      display:flex; align-items:center; gap:9px;
+    }
+    .bp-listen-panel .bpl-top span {margin-right:auto; font-weight:600; color:var(--accent)}
+    .bp-listen-panel svg {width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+    .bp-listen-panel button, .bp-listen-panel select {
+      cursor:pointer; color:#eef2fc; border:0; background:#ffffff0f; font:500 13px system-ui;
+      padding:0 11px; height:32px; border-radius:16px; white-space:nowrap; justify-content:center;
+    }
+    .bp-listen-panel button:hover,.bp-listen-panel button[aria-pressed=true],.bp-listen-panel button.is-active {background:#76e6ff26;color:var(--accent)}
+    .bp-listen-panel button:disabled {opacity:.4;cursor:default}
+    .bp-listen-panel :focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+    .bp-listen-panel .bpl-info {gap:22px;margin:22px 0 18px}
+    .bp-listen-panel .bpl-cover {
+      width:142px;aspect-ratio:1;flex:none;display:grid;grid-template:100% / 100%;place-items:center;overflow:hidden;
+      background:linear-gradient(145deg,#a85183,#444880 54%,#1f85a2);border-radius:17px;
+    }
+    .bp-listen-panel .bpl-cover svg {width:44%;height:44%}
+    .bp-listen-panel .bpl-cover img {width:100%;height:100%;min-height:0;object-fit:cover}
+    .bp-listen-panel .bpl-track {min-width:0;flex:1}
+    .bp-listen-panel .bpl-track strong {
+      color:white;font:650 20px/1.38 system-ui;overflow:hidden;display:-webkit-box;
+      -webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;
+    }
+    .bp-listen-panel .bpl-track span {display:block;margin-top:6px;color:#bbc6db;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .bp-listen-panel canvas {display:block;width:100%;height:38px;margin-top:14px}
+    .bp-listen-panel .bpl-seek {font-size:12px;color:#d0d7e8;font-variant-numeric:tabular-nums}
+    .bp-listen-panel input[type=range] {
+      appearance:none; cursor:pointer; border:0; margin:0; padding:0; height:24px; min-width:0;
+      background:linear-gradient(to right,var(--accent) var(--filled),#ffffff38 var(--filled)) center/100% 4px no-repeat;
+      accent-color:var(--accent);
+    }
+    .bp-listen-panel input::-webkit-slider-thumb {appearance:none;width:12px;height:12px;border-radius:50%;background:white}
+    .bp-listen-panel .bpl-seek input {flex:1}
+    .bp-listen-panel .bpl-controls {display:grid;grid-template-columns:1fr auto 1fr;align-items:center;margin:10px 0 18px}
+    .bp-listen-panel .bpl-controls input {width:76px}
+    .bp-listen-panel .bpl-controls button {padding:0;width:34px;background:transparent}
+    .bp-listen-panel .bpl-controls button:not([data-action=play]):hover {color:var(--accent)}
+    .bp-listen-panel .bpl-controls [data-action=play] {background:#effbff;color:#161c31;border-radius:50%;width:50px;height:50px}
+    .bp-listen-panel [data-action=play] svg {fill:currentColor;stroke-width:3}
+    .bp-listen-panel select {justify-self:end}
+    .bp-listen-panel option {background:#171d32}
+    .bp-listen-panel .bp-listen-sleep {flex-wrap:wrap;border-top:1px solid #ffffff1a;padding-top:15px;color:#bdc7e1}
+    .bp-listen-panel .bp-listen-sleep-status {font-size:12px;color:var(--accent);margin-left:auto}
+    @container (max-height:510px), (max-width:580px) {
+      .bp-listen-panel .bpl-card {padding:10px 16px;border-radius:18px;width:min(94%,550px);max-height:calc(100% - 54px)}
+      .bp-listen-panel .bpl-info {margin:8px 0;gap:12px}
+      .bp-listen-panel .bpl-cover {width:78px}
+      .bp-listen-panel .bpl-track strong {font-size:16px;-webkit-line-clamp:1}
+      .bp-listen-panel .bpl-track span {margin-top:1px;font-size:12px}
+      .bp-listen-panel canvas {margin-top:4px;height:24px}
+      .bp-listen-panel .bpl-controls {margin:3px 0 6px}
+      .bp-listen-panel .bpl-controls [data-action=play] {width:38px;height:38px}
+      .bp-listen-panel .bp-listen-sleep {gap:5px;padding-top:5px}
+      .bp-listen-panel button,.bp-listen-panel select {font-size:12px;padding:0 7px;height:28px}
+    }
+    @container (max-width:430px) {
+      .bp-listen-panel .bpl-controls input, .bp-listen-panel .bp-listen-sleep svg {display:none}
+      .bp-listen-panel .bpl-controls>div {gap:2px}
+    }
+    @container (max-height:300px) {
+      .bp-listen-panel .bpl-cover,.bp-listen-panel .bpl-track span {display:none}
+      .bp-listen-panel .bpl-card {max-height:calc(100% - 36px)}
+      .bp-listen-panel .bpl-info {margin:3px 0}
+      .bp-listen-panel canvas {height:14px}
+    }
+    .bpx-player-video-area:has(> .bp-listen-panel) .bpx-player-control-wrap {z-index:101}
+  `;
+
+  function renderListenPanel(engine, session, data) {
+    const { media, panel, audio, events: { signal } } = session;
+    const settings = Store.getSettings();
+    const paths = {
+      play: 'M7 4v16l13-8z', pause: 'M8 5v14M16 5v14',
+      back: 'M11 5l-9 7 9 7zM22 5l-9 7 9 7z',
+      forward: 'M2 5l9 7-9 7zM13 5l9 7-9 7z',
+      volume: 'M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8M19 5q7 7 0 14',
+      muted: 'M3 9h4l5-4v14l-5-4H3zM16 9l6 6m0-6-6 6',
+      spectrum: 'M2 10v4M7 6v12M12 3v18M17 7v10M22 10v4',
+      moon: 'M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z',
+      video: 'M3 5h18v14H3zM10 9l5 3-5 3z',
+      note: 'M9 17V6l11-3v12M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M20 15a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    };
+    const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
+    const control = (key, label, text = '') => `<button type="button" data-action="${key}" title="${label}" aria-label="${label}">${icon(key)}${text}</button>`;
+    panel.className = 'bp-listen-panel';
+    panel.setAttribute('role', 'region');
+    panel.setAttribute('aria-label', '听视频');
+    panel.innerHTML = `
+      <div class="bpl-card">
+        <div class="bpl-top"><span>${icon('note')} 听视频</span>${control('spectrum', '实时频谱')}${control('video', '返回视频', '看视频')}</div>
+        <div class="bpl-info">
+          <div class="bpl-cover">${icon('note')}</div>
+          <div class="bpl-track"><strong></strong><span></span><canvas width="864" height="80" aria-hidden="true"></canvas></div>
+        </div>
+        <div class="bpl-seek"><time>0:00</time><input type="range" min="0" step="0.1" value="0" aria-label="播放进度"><time>0:00</time></div>
+        <div class="bpl-controls">
+          <div>${control('volume','静音')}<input type="range" min="0" max="1" step="0.01" aria-label="音量"></div>
+          <div>${control('back','后退 15 秒')}${control('play','播放')}${control('forward','前进 15 秒')}</div>
+          <select aria-label="播放倍速"></select>
+        </div>
+        <div class="bp-listen-sleep">${icon('moon')}
+          ${[15,30,60,0].map(m => `<button type="button" data-sleep="${m}">${m ? m+' 分钟' : '取消定时'}</button>`).join('')}
+          <span class="bp-listen-sleep-status"></span>
+        </div>
+      </div>`;
+    const find = selector => panel.querySelector(selector);
+    const button = key => find(`[data-action="${key}"]`);
+    const on = (el, name, fn) => el.addEventListener(name, fn, { signal });
+    const title = find('strong');
+    title.textContent = [data.meta?.title || document.querySelector('h1.video-title, .video-title')?.textContent || document.title,
+      data.meta?.partTitle].filter(Boolean).join(' · ');
+    title.title = title.textContent;
+    find('.bpl-track span').textContent = engine.getUploaderInfo().name || 'Bilibili';
+    const cover = engine.getCoverUrl();
+    if (/^https?:\/\//i.test(cover)) {
+      const img = new Image();
+      img.alt = '';
+      img.decoding = 'async';
+      if (settings.glassPerfTier === 'rich') img.crossOrigin = 'anonymous';
+      on(img, 'error', () => {
+        if (img.crossOrigin) { img.removeAttribute('crossorigin'); img.src = cover; }
+      });
+      on(img, 'load', () => {
+        find('.bpl-cover').replaceChildren(img);
+        if (settings.glassPerfTier !== 'rich') return;
+        const backdrop = img.cloneNode();
+        backdrop.className = 'bpl-bg';
+        panel.prepend(backdrop);
+        if (!img.crossOrigin) return;
+        try {
+          const thumbnail = document.createElement('canvas');
+          thumbnail.width = thumbnail.height = 1;
+          const ctx = thumbnail.getContext('2d');
+          ctx.drawImage(img, 0, 0, 1, 1);
+          const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+          panel.style.setProperty('--bpl-tint', `rgb(${r},${g},${b})`);
+        } catch { /* 无法取色时使用默认背景 */ }
+      });
+      img.src = cover;
+    }
+    audio.controls = false;
+    audio.hidden = true;
+    panel.append(audio);
+    const seek = find('.bpl-seek input'), volume = find('.bpl-controls input'), rate = find('select');
+    const [elapsed, total] = panel.querySelectorAll('time');
+    const fill = el => el.style.setProperty('--filled', (100 * el.value / el.max || 0) + '%');
+    let scrubbing = false;
+    const showTime = () => {
+      if (scrubbing) return;
+      const duration = Number.isFinite(audio.duration) ? audio.duration : media.duration;
+      seek.disabled = !Number.isFinite(duration) || duration <= 0;
+      seek.max = seek.disabled ? 1 : duration;
+      seek.value = audio.currentTime;
+      fill(seek);
+      elapsed.textContent = formatTime(audio.currentTime);
+      total.textContent = seek.disabled ? '--:--' : formatTime(duration);
+      seek.setAttribute('aria-valuetext', elapsed.textContent + ' / ' + total.textContent);
+    };
+    const state = (key, svg, label) => {
+      const el = button(key);
+      el.querySelector('path').setAttribute('d', paths[svg]);
+      el.title = label;
+      el.setAttribute('aria-label', label);
+    };
+    const playState = () => state('play', audio.paused ? 'play' : 'pause', audio.paused ? '播放' : '暂停');
+    const volumeState = () => {
+      volume.value = audio.muted ? 0 : audio.volume;
+      fill(volume);
+      state('volume', +volume.value ? 'volume' : 'muted', +volume.value ? '静音' : '取消静音');
+    };
+    const rateState = () => {
+      if (![...rate.options].some(opt => Number(opt.value) === audio.playbackRate)) {
+        rate.add(new Option(SpeedUtils.format(audio.playbackRate), audio.playbackRate));
+      }
+      rate.value = audio.playbackRate;
+    };
+    for (const speed of settings.speedPresets) rate.add(new Option(SpeedUtils.format(speed), speed));
+    on(button('play'), 'click', () => {
+      if (audio.paused) audio.play().catch(() => { if (!signal.aborted) UIManager.toast('播放失败，请重试', 'warn'); });
+      else audio.pause();
+    });
+    on(button('video'), 'click', () => session.button.click());
+    on(button('back'), 'click', () => { audio.currentTime = Math.max(0, audio.currentTime - 15); });
+    on(button('forward'), 'click', () => { audio.currentTime = Math.min(audio.duration || media.duration || Infinity, audio.currentTime + 15); });
+    // 拖动时只预览，松开后定位一次，避免频繁重发 CDN Range 请求。
+    on(seek, 'input', () => {
+      scrubbing = true;
+      fill(seek);
+      elapsed.textContent = formatTime(+seek.value);
+      seek.setAttribute('aria-valuetext', elapsed.textContent + ' / ' + total.textContent);
+    });
+    on(seek, 'change', () => {
+      scrubbing = false;
+      audio.currentTime = +seek.value;
+      showTime();
+    });
+    for (const event of ['pointercancel', 'blur', 'emptied']) {
+      on(event === 'emptied' ? audio : seek, event, () => { scrubbing = false; showTime(); });
+    }
+    on(volume, 'input', () => {
+      media.volume = audio.volume = +volume.value;
+      media.muted = audio.muted = !audio.volume;
+      volumeState();
+    });
+    on(button('volume'), 'click', () => {
+      if (!audio.volume) { media.volume = audio.volume = 0.5; media.muted = audio.muted = false; }
+      else media.muted = audio.muted = !audio.muted;
+    });
+    on(rate, 'change', () => engine.setSpeed(+rate.value, { showOsd: false }));
+    for (const name of ['timeupdate','loadedmetadata','durationchange']) on(audio, name, showTime);
+    for (const name of ['play','pause','ended']) on(audio, name, playState);
+    on(audio, 'volumechange', volumeState);
+    on(audio, 'ratechange', rateState);
+    showTime();
+    playState();
+    volumeState();
+    rateState();
+    bindSpectrum(session, settings);
+  }
+
   // ============================================================================
   // 7.1 听视频模式混入模块 (ListenMixin · 独立音轨 / 睡眠定时 / 媒体键)
   // ============================================================================
@@ -3707,19 +4462,7 @@
         if (!current()) return;
         const track = data?.audios.find(a => a.ext === 'm4a' && a.id !== 30250);
         if (!track?.urls.length) return fail();
-        panel.className = 'bp-listen-panel';
-        panel.innerHTML =
-          '<strong>正在听视频</strong>' +
-          '<span>使用下方音频控件调整进度 · 点「看视频」返回</span>' +
-          '<div class="bp-listen-sleep">' +
-          '<button type="button" data-sleep="15">15分钟</button>' +
-          '<button type="button" data-sleep="30">30分钟</button>' +
-          '<button type="button" data-sleep="60">60分钟</button>' +
-          '<button type="button" data-sleep="0">取消定时</button>' +
-          '<span class="bp-listen-sleep-status"></span>' +
-          '</div>';
-        audio.controls = true;
-        panel.insertBefore(audio, panel.querySelector('.bp-listen-sleep'));
+        renderListenPanel(this, session, data);
         panel.querySelectorAll('[data-sleep]').forEach((btn) => {
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -3737,7 +4480,10 @@
           audio.muted = media.muted;
         };
         const urls = [...new Set(track.urls.filter(Boolean))];
-        let attempt = 0;
+        // 仅可读的跨域响应才能提供真实频谱。失败时同一地址退回普通播放。
+        let analysing = session.spectrum.canAnalyse();
+        let index = 0;
+        let generation = 0;
         let timeout;
         let retryDelayTimer;
         session.position = media.currentTime;
@@ -3746,16 +4492,27 @@
           clearTimeout(timeout);
           clearTimeout(retryDelayTimer);
           if (session.active && audio.readyState > 0) session.position = audio.currentTime;
-          if (attempt >= urls.length) return fail();
-          if (withBackoff && attempt > 0) {
-            retryDelayTimer = setTimeout(() => retry(false), 120);
+          if (session.playing) session.starting = true;
+          if (analysing) {
+            analysing = false;
+            loadTrack();
             return;
           }
-          const index = attempt++;
+          if (++index >= urls.length) return fail();
+          analysing = session.spectrum.canAnalyse();
+          if (withBackoff) retryDelayTimer = setTimeout(loadTrack, 120);
+          else loadTrack();
+        };
+        const loadTrack = () => {
+          if (!current()) return;
+          const token = ++generation;
+          if (analysing) audio.crossOrigin = 'anonymous';
+          else audio.removeAttribute('crossorigin');
           timeout = setTimeout(() => retry(false), 15000);
           audio.onloadedmetadata = async () => {
-            if (!current() || index !== attempt - 1) return;
+            if (!current() || token !== generation) return;
             try {
+              if (!analysing && session.spectrum.canAnalyse()) session.spectrum.unavailable();
               sync();
               audio.currentTime = session.active ? session.position : media.currentTime;
               if (!session.active) {
@@ -3782,14 +4539,23 @@
                 media.addEventListener('seeking', () => { audio.currentTime = media.currentTime; }, options);
               }
               if (session.starting || session.playing) await audio.play();
-              if (!current() || index !== attempt - 1) return;
+              if (!current() || token !== generation) return;
               session.starting = false;
               clearTimeout(timeout);
             } catch {
-              if (index === attempt - 1 && !audio.error) fail();
+              if (token === generation && !audio.error) fail();
             }
           };
           audio.src = urls[index];
+        };
+        session.enableSpectrum = () => {
+          if (analysing || !current() || !session.active) return;
+          session.position = audio.currentTime;
+          session.starting = !audio.paused;
+          clearTimeout(timeout);
+          clearTimeout(retryDelayTimer);
+          analysing = true;
+          loadTrack();
         };
         events.signal.addEventListener('abort', () => {
           clearTimeout(timeout);
@@ -3802,7 +4568,8 @@
           if (audio.readyState > 0) session.position = audio.currentTime;
         }, options);
         audio.addEventListener('error', () => retry(true), options);
-        retry(false);
+        if (!urls.length) return fail();
+        loadTrack();
       } catch { fail(); }
     },
   };
@@ -6691,19 +7458,7 @@
           white-space: nowrap; text-shadow: 0 1px 3px #000;
         }
         .bp-listen:hover, .bp-listen[aria-pressed="true"] { color: #62dcff; }
-        .bp-listen-panel {
-          position: absolute; inset: 0; z-index: 100; pointer-events: none;
-          display: flex; flex-direction: column; align-items: center; justify-content: center;
-          gap: 14px; background: radial-gradient(ellipse at top, #253659, #0c1020 80%);
-          color: #ced8ee; font: 13px system-ui;
-        }
-        .bp-listen-panel strong { color: white; font-size: 22px; }
-        .bp-listen-panel audio { display: block !important; pointer-events: auto; width: min(80%, 480px); }
-        .bp-listen-sleep { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; pointer-events: auto; }
-        .bp-listen-sleep button { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.08); color: #e2e8f0; cursor: pointer; font-size: 12px; }
-        .bp-listen-sleep button:hover, .bp-listen-sleep button.is-active { background: rgba(98,220,255,0.22); border-color: #62dcff; color: #fff; }
-        .bp-listen-sleep-status { font-size: 12px; color: #93c5fd; margin-left: 4px; }
-        .bpx-player-video-area:has(> .bp-listen-panel) .bpx-player-control-wrap { z-index: 101; }
+        ${LISTEN_STYLES}
       `];
       if (s.injectNativeRateMenu) {
         rules.push('.bpx-player-ctrl-playbackrate-menu { max-height: 360px !important; overflow-y: auto !important; scrollbar-width: thin; }');
