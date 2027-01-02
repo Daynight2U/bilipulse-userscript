@@ -438,6 +438,7 @@ describe('P · Chromium 播放器最小页面', () => {
     const result = await page.evaluate(() => {
       const RealDate = Date;
       const originalTimer = window.setTimeout;
+      const originalSettings = Store.getSettings();
       let trigger, delay;
       try {
         let now = new RealDate(2026, 1, 1, 19, 29, 58);
@@ -462,6 +463,9 @@ describe('P · Chromium 播放器最小页面', () => {
       } finally {
         window.Date = RealDate;
         window.setTimeout = originalTimer;
+        // 后续用例共用页面，恢复真实时钟后再恢复主题和定时器。
+        Store.saveSettings(originalSettings);
+        ThemePack.apply();
       }
     });
     assert.deepEqual(result, [2000, true, true, true]);
